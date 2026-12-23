@@ -389,22 +389,18 @@ mod tests {
     #[test]
     fn extracts_full_ad_metadata() {
         let mut msg = wa::Message::default();
-        let mut ext_text = wa::message::ExtendedTextMessage {
-            text: Some("Olá! Vim pelo anúncio".into()),
-            ..Default::default()
-        };
+        let mut ext_text = wa::message::ExtendedTextMessage::default();
+        ext_text.text = Some("Olá! Vim pelo anúncio".into());
 
         let mut context = wa::ContextInfo::default();
-        let ad = wa::context_info::ExternalAdReplyInfo {
-            source_id: Some("120208123456789".into()),
-            title: Some("Super Promoção de Lançamento".into()),
-            body: Some("Conheça o novo método com 50% de desconto".into()),
-            source_url: Some("https://fb.me/ad123".into()),
-            thumbnail: Some(vec![0xFF, 0xD8, 0xFF, 0xE0]), // dummy JPEG header
-            ctwa_clid: Some("ctwa.clid.example.12345".into()),
-            r#ref: Some("campanha_outubro".into()),
-            ..Default::default()
-        };
+        let mut ad = wa::context_info::ExternalAdReplyInfo::default();
+        ad.source_id = Some("120208123456789".into());
+        ad.title = Some("Super Promoção de Lançamento".into());
+        ad.body = Some("Conheça o novo método com 50% de desconto".into());
+        ad.source_url = Some("https://fb.me/ad123".into());
+        ad.thumbnail = Some(vec![0xFF, 0xD8, 0xFF, 0xE0]); // dummy JPEG header
+        ad.ctwa_clid = Some("ctwa.clid.example.12345".into());
+        ad.r#ref = Some("campanha_outubro".into());
 
         context.external_ad_reply = MessageField::some(ad);
         ext_text.context_info = MessageField::some(context);
@@ -437,19 +433,15 @@ mod tests {
     #[test]
     fn extracts_ad_metadata_when_ctwa_clid_is_missing() {
         let mut msg = wa::Message::default();
-        let mut ext_text = wa::message::ExtendedTextMessage {
-            text: Some("Olá! Quero mais informações".into()),
-            ..Default::default()
-        };
+        let mut ext_text = wa::message::ExtendedTextMessage::default();
+        ext_text.text = Some("Olá! Quero mais informações".into());
 
         let mut context = wa::ContextInfo::default();
-        let ad = wa::context_info::ExternalAdReplyInfo {
-            source_id: Some("987654321".into()),
-            title: Some("Curso Avançado".into()),
-            source_url: Some("https://instagram.com/p/abc".into()),
-            // ctwa_clid is NOT set (simulating multi-device companion scenario where ctwa_clid is omitted)
-            ..Default::default()
-        };
+        let mut ad = wa::context_info::ExternalAdReplyInfo::default();
+        ad.source_id = Some("987654321".into());
+        ad.title = Some("Curso Avançado".into());
+        ad.source_url = Some("https://instagram.com/p/abc".into());
+        // ctwa_clid is NOT set (simulating multi-device companion scenario where ctwa_clid is omitted)
 
         context.external_ad_reply = MessageField::some(ad);
         ext_text.context_info = MessageField::some(context);
@@ -484,14 +476,12 @@ mod tests {
         let mut msg1 = wa::Message::default();
         let mut ext1 = wa::message::ExtendedTextMessage::default();
         let mut ctx1 = wa::ContextInfo::default();
-        let ad1 = wa::context_info::ExternalAdReplyInfo {
-            source_id: Some("111".into()),
-            title: Some("Headline A".into()),
-            body: Some("Texto do anúncio A".into()),
-            thumbnail: Some(vec![1, 2, 3]),
-            ctwa_clid: Some("clid_first".into()),
-            ..Default::default()
-        };
+        let mut ad1 = wa::context_info::ExternalAdReplyInfo::default();
+        ad1.source_id = Some("111".into());
+        ad1.title = Some("Headline A".into());
+        ad1.body = Some("Texto do anúncio A".into());
+        ad1.thumbnail = Some(vec![1, 2, 3]);
+        ad1.ctwa_clid = Some("clid_first".into());
         ctx1.external_ad_reply = MessageField::some(ad1);
         ext1.context_info = MessageField::some(ctx1);
         msg1.extended_text_message = MessageField::some(ext1);
@@ -513,12 +503,10 @@ mod tests {
         let mut msg2 = wa::Message::default();
         let mut ext2 = wa::message::ExtendedTextMessage::default();
         let mut ctx2 = wa::ContextInfo::default();
-        let ad2 = wa::context_info::ExternalAdReplyInfo {
-            source_id: Some("222".into()),
-            title: Some("Headline B".into()),
-            ctwa_clid: Some("clid_second".into()),
-            ..Default::default()
-        };
+        let mut ad2 = wa::context_info::ExternalAdReplyInfo::default();
+        ad2.source_id = Some("222".into());
+        ad2.title = Some("Headline B".into());
+        ad2.ctwa_clid = Some("clid_second".into());
         ctx2.external_ad_reply = MessageField::some(ad2);
         ext2.context_info = MessageField::some(ctx2);
         msg2.extended_text_message = MessageField::some(ext2);

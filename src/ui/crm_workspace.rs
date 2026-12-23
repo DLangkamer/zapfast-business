@@ -177,9 +177,9 @@ impl Default for ConversationDraft {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let cp = CrmPalette::from_app(&app.palette);
     let account_id = app.id.as_str().to_owned();
-    let view_id = ui.id().with(("crm-workspace-view", &account_id));
-    let draft_id = ui.id().with(("crm-project-draft", &account_id));
-    let selected_id = ui.id().with(("crm-selected-project", &account_id));
+    let view_id = ui.scope_id().with(("crm-workspace-view", &account_id));
+    let draft_id = ui.scope_id().with(("crm-project-draft", &account_id));
+    let selected_id = ui.scope_id().with(("crm-selected-project", &account_id));
     let mut view = ui.data_mut(|d| d.get_temp::<WorkspaceView>(view_id).unwrap_or_default());
     let mut draft = ui.data_mut(|d| d.get_temp::<ProjectDraft>(draft_id).unwrap_or_default());
     let mut selected = ui.data_mut(|d| d.get_temp::<Option<String>>(selected_id).flatten());
@@ -459,8 +459,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 });
                             }
                             WorkspaceView::Funnel => {
-                                let add_stage_id = egui::Id::new("funnel_add_stage_open");
-                                let add_deal_id = egui::Id::new("funnel_add_deal_open");
+                                let add_stage_id = egui::Id::unique("funnel_add_stage_open");
+                                let add_deal_id = egui::Id::unique("funnel_add_deal_open");
                                 let mut add_stage_open = ui
                                     .ctx()
                                     .data(|d| d.get_temp::<bool>(add_stage_id))
@@ -810,9 +810,9 @@ fn format_day_header(date: Date, today: Date) -> String {
 
 fn timeline(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
     let account_id = app.id.as_str().to_owned();
-    let filter_type_id = ui.id().with(("crm-timeline-type", &account_id));
-    let search_id = ui.id().with(("crm-timeline-search", &account_id));
-    let client_filter_id = ui.id().with(("crm-timeline-client", &account_id));
+    let filter_type_id = ui.scope_id().with(("crm-timeline-type", &account_id));
+    let search_id = ui.scope_id().with(("crm-timeline-search", &account_id));
+    let client_filter_id = ui.scope_id().with(("crm-timeline-client", &account_id));
 
     let mut type_filter = ui.data_mut(|d| {
         d.get_temp::<String>(filter_type_id)
@@ -904,7 +904,7 @@ fn timeline(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
             .clicked()
         {
             app.settings.crm_timeline_mask_messages = !masked;
-            app.save_settings();
+            app.mark_settings_dirty();
             ui.ctx().request_repaint();
         }
     };
@@ -1547,7 +1547,9 @@ fn funnel(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
 
         let origin = app.contact_origins.get(&deal.chat_id);
         let is_origin_match = match origin_filter.as_deref() {
-            Some("__unidentified__") => origin.is_none() || origin.is_some_and(|o| !o.is_identified()),
+            Some("__unidentified__") => {
+                origin.is_none() || origin.is_some_and(|o| !o.is_identified())
+            }
             Some(camp) => origin.is_some_and(|o| {
                 o.campaign_name == camp
                     || o.ad_name == camp
@@ -1675,8 +1677,15 @@ fn funnel(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
                 }
             });
         if app.crm_campaign_filter.is_some() {
-            if theme::icon_button(ui, Icon::X, 13.0, cp.dim, cp.text, "Limpar filtro de origem")
-                .clicked()
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                13.0,
+                cp.dim,
+                cp.text,
+                "Limpar filtro de origem",
+            )
+            .clicked()
             {
                 app.crm_campaign_filter = None;
             }
@@ -1716,9 +1725,9 @@ fn funnel(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
 }
 
 fn render_funnel_popovers(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, cols: &[CrmColumn]) {
-    let add_deal_id = egui::Id::new("funnel_add_deal_open");
-    let add_stage_id = egui::Id::new("funnel_add_stage_open");
-    let delete_stage_confirm_id = egui::Id::new("funnel_delete_stage_confirm");
+    let add_deal_id = egui::Id::unique("funnel_add_deal_open");
+    let add_stage_id = egui::Id::unique("funnel_add_stage_open");
+    let delete_stage_confirm_id = egui::Id::unique("funnel_delete_stage_confirm");
 
     let add_deal_open = ui
         .ctx()
@@ -1737,7 +1746,7 @@ fn render_funnel_popovers(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, col
     if add_deal_open {
         let mut is_open = true;
         egui::Window::new("Novo Negócio no Funil")
-            .id(ui.id().with("crm-deal-modal-win"))
+            .id(ui.scope_id().with("crm-deal-modal-win"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
@@ -1762,7 +1771,7 @@ fn render_funnel_popovers(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, col
     if add_stage_open {
         let mut is_open = true;
         egui::Window::new("Nova Etapa do Funil")
-            .id(ui.id().with("crm-stage-modal-win"))
+            .id(ui.scope_id().with("crm-stage-modal-win"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
@@ -1784,16 +1793,13 @@ fn render_funnel_popovers(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, col
     }
 
     // Modal: Editar Etapa
-    let edit_stage_id = egui::Id::new("funnel_edit_stage_col");
-    let edit_col: Option<CrmColumn> = ui
-        .ctx()
-        .data(|d| d.get_temp(edit_stage_id))
-        .flatten();
+    let edit_stage_id = egui::Id::unique("funnel_edit_stage_col");
+    let edit_col: Option<CrmColumn> = ui.ctx().data(|d| d.get_temp(edit_stage_id)).flatten();
 
     if let Some(col_to_edit) = edit_col {
         let mut is_open = true;
         egui::Window::new("Editar Etapa do Funil")
-            .id(ui.id().with("crm-edit-stage-modal-win"))
+            .id(ui.scope_id().with("crm-edit-stage-modal-win"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
@@ -1810,7 +1816,8 @@ fn render_funnel_popovers(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, col
                 render_edit_stage_modal(app, ui, cp, &edit_stage_id, col_to_edit);
             });
         if !is_open {
-            ui.ctx().data_mut(|d| d.insert_temp(edit_stage_id, None::<CrmColumn>));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(edit_stage_id, None::<CrmColumn>));
         }
     }
 
@@ -1832,7 +1839,7 @@ fn render_funnel_popovers(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, col
 
             let mut is_open = true;
             egui::Window::new("Excluir Etapa")
-                .id(ui.id().with("crm-del-stage-modal"))
+                .id(ui.scope_id().with("crm-del-stage-modal"))
                 .open(&mut is_open)
                 .collapsible(false)
                 .resizable(false)
@@ -1926,10 +1933,10 @@ fn render_deal_modal(
     cols: &[CrmColumn],
     add_deal_id: &egui::Id,
 ) {
-    let sel_chat_id = egui::Id::new("modal_deal_sel_chat");
-    let sel_col_id = egui::Id::new("modal_deal_sel_col");
-    let val_id = egui::Id::new("modal_deal_val_str");
-    let tags_id = egui::Id::new("modal_deal_tags_str");
+    let sel_chat_id = egui::Id::unique("modal_deal_sel_chat");
+    let sel_col_id = egui::Id::unique("modal_deal_sel_col");
+    let val_id = egui::Id::unique("modal_deal_val_str");
+    let tags_id = egui::Id::unique("modal_deal_tags_str");
 
     let mut selected_chat = ui
         .ctx()
@@ -1952,7 +1959,7 @@ fn render_deal_modal(
         .data(|d| d.get_temp::<String>(tags_id))
         .unwrap_or_default();
 
-    let search_chat_id = egui::Id::new("modal_deal_search_chat");
+    let search_chat_id = egui::Id::unique("modal_deal_search_chat");
     let mut search_chat = ui
         .ctx()
         .data(|d| d.get_temp::<String>(search_chat_id))
@@ -2130,8 +2137,8 @@ fn render_deal_modal(
 }
 
 fn render_stage_modal(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, add_stage_id: &egui::Id) {
-    let name_id = egui::Id::new("modal_stage_name");
-    let color_id = egui::Id::new("modal_stage_color");
+    let name_id = egui::Id::unique("modal_stage_name");
+    let color_id = egui::Id::unique("modal_stage_color");
 
     let mut name = ui
         .ctx()
@@ -2239,8 +2246,8 @@ fn render_edit_stage_modal(
     edit_stage_id: &egui::Id,
     col: CrmColumn,
 ) {
-    let name_id = egui::Id::new(("modal_edit_stage_name", &col.id));
-    let color_id = egui::Id::new(("modal_edit_stage_color", &col.id));
+    let name_id = egui::Id::unique(("modal_edit_stage_name", &col.id));
+    let color_id = egui::Id::unique(("modal_edit_stage_color", &col.id));
 
     let mut name = ui
         .ctx()
@@ -2369,14 +2376,12 @@ fn render_funnel_column(
                     let orig = app.contact_origins.get(&d.chat_id);
                     orig.is_none() || orig.is_some_and(|o| !o.is_identified())
                 }
-                Some(camp) => {
-                    app.contact_origins.get(&d.chat_id).is_some_and(|o| {
-                        o.campaign_name == camp
-                            || o.ad_name == camp
-                            || o.title == camp
-                            || o.ad_id.as_deref() == Some(camp)
-                    })
-                }
+                Some(camp) => app.contact_origins.get(&d.chat_id).is_some_and(|o| {
+                    o.campaign_name == camp
+                        || o.ad_name == camp
+                        || o.title == camp
+                        || o.ad_id.as_deref() == Some(camp)
+                }),
                 None => true,
             };
             col_match && origin_match && {
@@ -2432,26 +2437,15 @@ fn render_funnel_column(
                         .inner_margin(Margin::symmetric(6, 2))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(format!("{} negócios", stage_deals.len()))
-                                    .size(11.0)
-                                    .color(cp.secondary),
+                                RichText::new(if stage_deals.len() == 1 {
+                                    "1 negócio".to_owned()
+                                } else {
+                                    format!("{} negócios", stage_deals.len())
+                                })
+                                .size(11.0)
+                                .color(cp.secondary),
                             );
                         });
-
-                    if stage_value > 0 {
-                        Frame::new()
-                            .fill(cp.accent.gamma_multiply(0.12))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(6, 2))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(format_currency(stage_value))
-                                        .size(11.0)
-                                        .strong()
-                                        .color(cp.accent),
-                                );
-                            });
-                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // Delete stage button
@@ -2467,7 +2461,7 @@ fn render_funnel_column(
                             .clicked()
                             {
                                 let delete_stage_confirm_id =
-                                    egui::Id::new("funnel_delete_stage_confirm");
+                                    egui::Id::unique("funnel_delete_stage_confirm");
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(delete_stage_confirm_id, Some(col.id.clone()))
                                 });
@@ -2485,10 +2479,9 @@ fn render_funnel_column(
                         )
                         .clicked()
                         {
-                            let edit_stage_id = egui::Id::new("funnel_edit_stage_col");
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(edit_stage_id, Some(col.clone()))
-                            });
+                            let edit_stage_id = egui::Id::unique("funnel_edit_stage_col");
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(edit_stage_id, Some(col.clone())));
                         }
 
                         // Reorder right
@@ -2544,6 +2537,21 @@ fn render_funnel_column(
                         }
                     });
                 });
+                // On its own row: beside the arrows a large value ran under them.
+                if stage_value > 0 {
+                    Frame::new()
+                        .fill(cp.accent.gamma_multiply(0.12))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format_currency(stage_value))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(cp.accent),
+                            );
+                        });
+                }
 
                 ui.add_space(8.0);
 
@@ -2582,7 +2590,7 @@ fn render_deal_card(
         .map(|c| app.chat_title(c))
         .unwrap_or_else(|| deal.chat_id.clone());
 
-    let confirm_deal_delete_id = ui.id().with(("del-deal-conf", &deal.chat_id));
+    let confirm_deal_delete_id = ui.scope_id().with(("del-deal-conf", &deal.chat_id));
     let mut confirm_del = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(confirm_deal_delete_id))
@@ -3989,13 +3997,19 @@ fn metric_str(
         .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(width - 32.0);
-            ui.horizontal(|ui| {
-                theme::icon(ui, icon, 18.0, palette.accent);
-                ui.add_space(2.0);
-                ui.label(RichText::new(title).size(12.5).color(palette.secondary));
+            // The cards sit in a row, whose layout their content must not take.
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    theme::icon(ui, icon, 18.0, palette.accent);
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(title).size(12.5).color(palette.secondary));
+                });
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(RichText::new(value).size(22.0).strong().color(palette.text))
+                        .truncate(),
+                );
             });
-            ui.add_space(6.0);
-            ui.label(RichText::new(value).size(22.0).strong().color(palette.text));
         });
 }
 
@@ -4016,9 +4030,11 @@ fn projects(
 
     let current = app.current_chat().cloned();
     let account_id = app.id.as_str().to_owned();
-    let form_id = ui.id().with(("crm-project-form-open", &account_id));
-    let search_id = ui.id().with(("crm-project-search", &account_id));
-    let status_id = ui.id().with(("crm-project-status-filter", &account_id));
+    let form_id = ui.scope_id().with(("crm-project-form-open", &account_id));
+    let search_id = ui.scope_id().with(("crm-project-search", &account_id));
+    let status_id = ui
+        .scope_id()
+        .with(("crm-project-status-filter", &account_id));
     let mut show_form = ui.data_mut(|d| d.get_temp::<bool>(form_id).unwrap_or(false));
     let mut search = ui.data_mut(|d| d.get_temp::<String>(search_id).unwrap_or_default());
     let mut status = ui.data_mut(|d| {
@@ -4108,7 +4124,7 @@ fn projects(
     if show_form {
         let mut is_open = true;
         egui::Window::new("Novo Projeto")
-            .id(ui.id().with("crm-project-floating-modal"))
+            .id(ui.scope_id().with("crm-project-floating-modal"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
@@ -4409,7 +4425,7 @@ fn render_project_form_modal(
     current: &Option<crate::model::Chat>,
     show_form: &mut bool,
 ) {
-    let err_id = ui.id().with("crm-project-modal-err");
+    let err_id = ui.scope_id().with("crm-project-modal-err");
     let show_err = ui.data_mut(|d| d.get_temp::<bool>(err_id).unwrap_or(false));
 
     ui.vertical(|ui| {
@@ -4496,7 +4512,7 @@ fn render_project_form_modal(
 
         ui.add_space(10.0);
 
-        let proj_contact_search_id = ui.id().with("modal-proj-contact-search");
+        let proj_contact_search_id = ui.scope_id().with("modal-proj-contact-search");
         let mut proj_contact_search = ui.data_mut(|d| {
             d.get_temp::<String>(proj_contact_search_id)
                 .unwrap_or_default()
@@ -4655,7 +4671,7 @@ fn render_project_form_modal(
                 .color(cp.secondary),
         );
         ui.add_space(2.0);
-        let cal_open_id = ui.id().with("modal-proj-cal-open");
+        let cal_open_id = ui.scope_id().with("modal-proj-cal-open");
         let mut cal_open = ui.data_mut(|d| d.get_temp::<bool>(cal_open_id).unwrap_or(false));
         let date_str = format!(
             "📅 {:02}/{:02}/{} às {:02}:{:02}",
@@ -4799,9 +4815,9 @@ fn project_detail(
     selected: &mut Option<String>,
     cp: &CrmPalette,
 ) {
-    let confirm_id = ui.id().with(("crm-delete-project", &project.id));
-    let edit_id = ui.id().with(("crm-edit-project", &project.id));
-    let tab_id = ui.id().with(("crm-project-tab", &project.id));
+    let confirm_id = ui.scope_id().with(("crm-delete-project", &project.id));
+    let edit_id = ui.scope_id().with(("crm-edit-project", &project.id));
+    let tab_id = ui.scope_id().with(("crm-project-tab", &project.id));
 
     let mut confirm_delete = ui
         .ctx()
@@ -5308,7 +5324,7 @@ fn project_detail(
     if edit.open {
         let mut is_open = true;
         egui::Window::new("Editar Projeto")
-            .id(ui.id().with(("edit-proj-modal", &project.id)))
+            .id(ui.scope_id().with(("edit-proj-modal", &project.id)))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
@@ -5496,7 +5512,7 @@ fn render_edit_project_modal(
         ui.add_space(6.0);
 
         // Data de Início: Calendar only opens on button click!
-        let start_cal_id = ui.id().with(("proj-edit-start-cal", &project.id));
+        let start_cal_id = ui.scope_id().with(("proj-edit-start-cal", &project.id));
         let mut start_cal_open = ui
             .ctx()
             .data(|d| d.get_temp::<bool>(start_cal_id))
@@ -5547,7 +5563,7 @@ fn render_edit_project_modal(
         // Prazo: Calendar only opens on button click!
         if edit.has_due {
             ui.add_space(4.0);
-            let due_cal_id = ui.id().with(("proj-edit-due-cal", &project.id));
+            let due_cal_id = ui.scope_id().with(("proj-edit-due-cal", &project.id));
             let mut due_cal_open = ui
                 .ctx()
                 .data(|d| d.get_temp::<bool>(due_cal_id))
@@ -5965,7 +5981,7 @@ fn render_project_tab_overview(
                 ui.add_space(10.0);
 
                 // Quick Add inline
-                let quick_task_id = ui.id().with(("overview-quick-task", &project.id));
+                let quick_task_id = ui.scope_id().with(("overview-quick-task", &project.id));
                 let mut quick_task = ui
                     .ctx()
                     .data(|d| d.get_temp::<String>(quick_task_id))
@@ -6307,8 +6323,8 @@ fn render_project_tab_overview(
                         }
                     }
 
-                    let pick_chat_id = ui.id().with(("proj-pick-chat-add", &project.id));
-                    let search_chat_id = ui.id().with(("proj-pick-chat-search", &project.id));
+                    let pick_chat_id = ui.scope_id().with(("proj-pick-chat-add", &project.id));
+                    let search_chat_id = ui.scope_id().with(("proj-pick-chat-search", &project.id));
                     let mut pick_chat = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(pick_chat_id))
@@ -6407,7 +6423,7 @@ fn render_project_tab_tasks(
     project: &CrmProject,
 ) {
     let now = crate::util::now();
-    let new_task_id = ui.id().with(("new-project-task", &project.id));
+    let new_task_id = ui.scope_id().with(("new-project-task", &project.id));
     let mut new_task = ui
         .ctx()
         .data(|d| d.get_temp::<String>(new_task_id))
@@ -6677,7 +6693,7 @@ fn render_project_tab_calls(
     project: &CrmProject,
 ) {
     let now = crate::util::now();
-    let conversation_id = ui.id().with(("project-conversation", &project.id));
+    let conversation_id = ui.scope_id().with(("project-conversation", &project.id));
     let mut conversation = ui.data_mut(|d| {
         d.get_temp::<ConversationDraft>(conversation_id)
             .unwrap_or_default()
@@ -6723,7 +6739,7 @@ fn render_project_tab_calls(
                         });
 
                     // Date & Time button: calendar strictly opens on-demand!
-                    let cal_open_id = ui.id().with(("proj-call-cal-open", &project.id));
+                    let cal_open_id = ui.scope_id().with(("proj-call-cal-open", &project.id));
                     let mut cal_open = ui
                         .ctx()
                         .data(|d| d.get_temp::<bool>(cal_open_id))
@@ -6978,8 +6994,8 @@ fn render_project_tab_timeline(
     cp: &CrmPalette,
     project: &CrmProject,
 ) {
-    let filter_id = ui.id().with(("proj-timeline-filter", &project.id));
-    let search_id = ui.id().with(("proj-timeline-search", &project.id));
+    let filter_id = ui.scope_id().with(("proj-timeline-filter", &project.id));
+    let search_id = ui.scope_id().with(("proj-timeline-search", &project.id));
     let mut current_filter = ui
         .ctx()
         .data(|d| d.get_temp::<String>(filter_id))

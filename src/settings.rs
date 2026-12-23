@@ -29,20 +29,38 @@ pub(crate) fn unhex(value: &str) -> Option<Vec<u8>> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
-    #[default]
     Dark,
     Light,
+    #[default]
     System,
+    /// macOS's greys, light or dark as the system is, with bubbles shaped as
+    /// Messages draws them.
+    Messages,
 }
 
 impl ThemeChoice {
-    pub const ALL: [ThemeChoice; 3] = [Self::System, Self::Light, Self::Dark];
+    /// The choices Settings offers, on every platform. Messages shows the
+    /// desktop through its window where the platform can, and is opaque in
+    /// its own colours elsewhere (see [`crate::backdrop`]).
+    pub const ALL: &[ThemeChoice] = &[Self::System, Self::Light, Self::Dark, Self::Messages];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Dark => "Dark",
             Self::Light => "Light",
             Self::System => "Follow system",
+            Self::Messages => "Messages",
+        }
+    }
+
+    /// The choice's name in the interface's language. "Messages" is the
+    /// theme's own name, and stays.
+    pub fn said(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Dark => crate::i18n::gettext(locale, "Dark"),
+            Self::Light => crate::i18n::gettext(locale, "Light"),
+            Self::System => crate::i18n::gettext(locale, "Follow system"),
+            Self::Messages => "Messages".into(),
         }
     }
 }
@@ -344,6 +362,40 @@ impl AutoLock {
     }
 }
 
+/// Which chats show one notification, then stay quiet for ten minutes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationLimit {
+    #[default]
+    Off,
+    Direct,
+    Group,
+    Both,
+}
+
+impl NotificationLimit {
+    pub const ALL: [NotificationLimit; 4] = [Self::Off, Self::Direct, Self::Group, Self::Both];
+
+    /// Whether a chat of this kind is limited.
+    pub fn applies(self, is_group: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Direct => !is_group,
+            Self::Group => is_group,
+            Self::Both => true,
+        }
+    }
+
+    pub fn label(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Off => crate::i18n::gettext(locale, "Off"),
+            Self::Direct => crate::i18n::gettext(locale, "Direct messages"),
+            Self::Group => crate::i18n::gettext(locale, "Groups"),
+            Self::Both => crate::i18n::gettext(locale, "Direct messages and groups"),
+        }
+    }
+}
+
 /// The sound a new-message notification makes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -382,8 +434,18 @@ pub struct Settings {
     #[serde(default)]
     pub version: u32,
     pub theme: ThemeChoice,
+    /// Whether a `"system"` theme is really Messages. The file says
+    /// `"system"` for Messages, which releases before it read as Follow
+    /// system instead of rejecting the whole file; this marks the rest.
+    #[serde(skip_serializing)]
+    pub(crate) messages_theme: bool,
     /// The interface's typeface.
     pub font: FontChoice,
+    /// Windows and Linux: draw ZapFast's own title bar and window buttons
+    /// instead of the desktop's. Off by default: on some Intel graphics
+    /// drivers a frameless window shows a black band at the top and its
+    /// clicks land below where they are drawn (Spotifast #348, #554).
+    pub custom_titlebar: bool,
     /// Interface language. `None` follows the operating system's locale.
     pub interface_language: Option<crate::i18n::Locale>,
     /// Filename of the selected local JSON palette.
@@ -434,6 +496,8 @@ pub struct Settings {
     /// Whether to send conversions for leads whose origin is "Não identificado".
     #[serde(default)]
     pub meta_send_unidentified: bool,
+    /// Width of the info panel beside the open chat.
+    pub info_pane_width: f32,
     /// Whether Enter sends. Off, Enter adds a line and Ctrl+Enter (Cmd+Enter
     /// on macOS) sends.
     pub enter_sends: bool,
@@ -468,10 +532,15 @@ pub struct Settings {
     pub reaction_emoji: Vec<(String, u32)>,
     /// User GIPHY API key. Empty uses the optional built-in key.
     pub giphy_key: String,
-    /// Keep the app linked in the tray when the window closes.
+    /// Keep the app linked in the tray when the window closes. On macOS,
+    /// where a closed ZapFast always stays in the Dock, whether it has a
+    /// menu-bar item.
     pub keep_running_in_background: bool,
     /// Desktop notifications while away from the chat.
     pub notifications: bool,
+    /// Notifications name the chat and sender and show the message. Off,
+    /// every one says only "New message", as behind the app lock.
+    pub notification_content: bool,
     /// Sound for new messages, in one-to-one chats and groups alike.
     pub message_sound: NotificationSound,
     /// Sound for group messages that mention us or reply to one of ours, as
@@ -483,6 +552,10 @@ pub struct Settings {
     /// Folder for new downloads. `None` keeps them in the cache. Files
     /// already downloaded stay where they are when this changes.
     pub download_folder: Option<std::path::PathBuf>,
+    /// Archived chats stay archived when a message arrives or is sent, as
+    /// with the phone's "Keep chats archived". Off, a new message brings the
+    /// chat back to the list.
+    pub keep_chats_archived: bool,
     /// Proxy for WhatsApp, media, and updates, such as
     /// `socks5h://127.0.0.1:9050`. Empty follows `ALL_PROXY` / `HTTPS_PROXY`.
     pub proxy: String,
@@ -516,20 +589,154 @@ pub struct Settings {
     pub app_lock_hash: Option<String>,
     /// How long ZapFast may go unused before the app lock locks it.
     pub app_lock_after: AutoLock,
+    /// Last window width in logical pixels (points at zoom 1), remembered
+    /// across restarts; see [`fastframe_shell::window::Geometry`]. `None`
+    /// uses the default size.
+    pub window_width: Option<f32>,
+    /// Last window height in logical pixels. See [`Self::window_width`].
+    pub window_height: Option<f32>,
+    /// Last window position in logical pixels, as
+    /// `ViewportBuilder::with_position` takes it. `None` lets the window
+    /// manager place the window, which is also the case on Wayland where the
+    /// position is not known.
+    pub window_x: Option<f32>,
+    /// Last window vertical position. See [`Self::window_x`].
+    pub window_y: Option<f32>,
+    /// Whether the window was maximized when it last closed.
+    pub window_maximized: bool,
+    /// The microphone, speaker and camera picked in Settings, for recording,
+    /// playback and calls alike.
+    pub devices: DevicePreferences,
+}
+
+/// The devices picked in Settings, each by the system's own id for it
+/// (fastframe-audio's `DeviceId`, or the camera's id), with the name the
+/// machine gave it when it was picked or last seen.
+///
+/// `None` is the system default for sound, and the first camera the machine
+/// reports for video, since a camera has no system default. A device that is
+/// unplugged keeps its id here, so it is used again once it comes back; until
+/// then the default stands in for it, and its saved name says which it was.
+/// Matching is by id only: the name is for showing. A file from before names
+/// were saved has none until the device is seen again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicePreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_name: Option<String>,
+}
+
+impl DevicePreferences {
+    /// The choice for one kind of device.
+    pub fn get(&self, kind: crate::calls::DeviceKind) -> Option<&str> {
+        match kind {
+            crate::calls::DeviceKind::Microphone => self.microphone.as_deref(),
+            crate::calls::DeviceKind::Speaker => self.speaker.as_deref(),
+            crate::calls::DeviceKind::Camera => self.camera.as_deref(),
+        }
+    }
+
+    /// The saved name of the device picked for one kind, if one was saved.
+    pub fn name(&self, kind: crate::calls::DeviceKind) -> Option<&str> {
+        match kind {
+            crate::calls::DeviceKind::Microphone => self.microphone_name.as_deref(),
+            crate::calls::DeviceKind::Speaker => self.speaker_name.as_deref(),
+            crate::calls::DeviceKind::Camera => self.camera_name.as_deref(),
+        }
+    }
+
+    fn slot(
+        &mut self,
+        kind: crate::calls::DeviceKind,
+    ) -> (&mut Option<String>, &mut Option<String>) {
+        match kind {
+            crate::calls::DeviceKind::Microphone => {
+                (&mut self.microphone, &mut self.microphone_name)
+            }
+            crate::calls::DeviceKind::Speaker => (&mut self.speaker, &mut self.speaker_name),
+            crate::calls::DeviceKind::Camera => (&mut self.camera, &mut self.camera_name),
+        }
+    }
+
+    /// Picks a device for one kind, with the name it is listed under; an
+    /// empty id is the default, which keeps no name.
+    pub fn set(
+        &mut self,
+        kind: crate::calls::DeviceKind,
+        id: Option<String>,
+        name: Option<String>,
+    ) {
+        let id = id.filter(|id| !id.is_empty());
+        let name = id.as_ref().and(name.filter(|name| !name.trim().is_empty()));
+        let (slot, saved) = self.slot(kind);
+        *slot = id;
+        *saved = name;
+    }
+
+    /// Takes each picked device's name from the machine's list where it is
+    /// listed, so a device renamed, or picked before names were saved, shows
+    /// its current name once it is seen. Whether anything changed.
+    pub fn refresh_names(&mut self, list: &crate::calls::DeviceList) -> bool {
+        use crate::calls::DeviceKind;
+        let mut changed = false;
+        for kind in [
+            DeviceKind::Microphone,
+            DeviceKind::Speaker,
+            DeviceKind::Camera,
+        ] {
+            let (id, saved) = self.slot(kind);
+            let Some(id) = id.as_deref() else {
+                continue;
+            };
+            let Some(label) = list.label(kind, id) else {
+                continue;
+            };
+            if saved.as_deref() != Some(label) {
+                *saved = Some(label.to_owned());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Names a device a call could not find by its saved name rather than its
+    /// id, when it is the one picked here: the machine no longer lists it, so
+    /// the id is all the call has.
+    pub fn name_lost(&self, lost: &mut [crate::calls::LostDevice]) {
+        for device in lost {
+            if self.get(device.kind) == Some(device.name.as_str())
+                && let Some(name) = self.name(device.kind)
+            {
+                device.name = name.to_owned();
+            }
+        }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
-            theme: ThemeChoice::Dark,
+            theme: ThemeChoice::System,
+            messages_theme: false,
             font: FontChoice::System,
+            custom_titlebar: false,
             interface_language: None,
             custom_theme: None,
             custom_theme_cache: None,
             system_theme_cache: None,
             zoom: 1.0,
-            sidebar_width: 320.0,
+            sidebar_width: 300.0,
             search_pane_width: 380.0,
             crm_sidecar_width: 340.0,
             crm_timeline_mask_messages: true,
@@ -541,6 +748,7 @@ impl Default for Settings {
             meta_test_event_code: String::new(),
             meta_require_confirmation: true,
             meta_send_unidentified: false,
+            info_pane_width: 380.0,
             enter_sends: true,
             send_read_receipts: true,
             mark_read_on_open: true,
@@ -557,10 +765,12 @@ impl Default for Settings {
             giphy_key: String::new(),
             keep_running_in_background: true,
             notifications: true,
+            notification_content: true,
             message_sound: NotificationSound::Receive,
             mention_sound: NotificationSound::Alert,
             group_sounds: true,
             download_folder: None,
+            keep_chats_archived: true,
             proxy: String::new(),
             check_for_updates: true,
             download_updates_automatically: false,
@@ -574,6 +784,12 @@ impl Default for Settings {
             chat_lock_hint_dismissed: false,
             app_lock_hash: None,
             app_lock_after: AutoLock::default(),
+            window_width: None,
+            window_height: None,
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
+            devices: DevicePreferences::default(),
         }
     }
 }
@@ -625,6 +841,26 @@ impl Settings {
             .map(str::to_owned)
     }
 
+    /// The remembered window geometry for the next window. A size or
+    /// position counts only when both of its values are there.
+    pub fn window_geometry(&self) -> fastframe_shell::window::Geometry {
+        fastframe_shell::window::Geometry {
+            size: self
+                .window_width
+                .zip(self.window_height)
+                .map(<[f32; 2]>::from),
+            position: self.window_x.zip(self.window_y).map(<[f32; 2]>::from),
+            maximized: self.window_maximized,
+        }
+    }
+
+    /// Stores the window geometry in the settings' own fields.
+    pub fn set_window_geometry(&mut self, geometry: fastframe_shell::window::Geometry) {
+        (self.window_width, self.window_height) = geometry.size.map(|[w, h]| (w, h)).unzip();
+        (self.window_x, self.window_y) = geometry.position.map(|[x, y]| (x, y)).unzip();
+        self.window_maximized = geometry.maximized;
+    }
+
     pub fn load(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
             Ok(contents) => match serde_json::from_str::<Self>(&contents) {
@@ -652,21 +888,43 @@ impl Settings {
         }
     }
 
-    /// Atomically replaces the settings file through a temporary file.
+    /// Replaces the settings file whole, never leaving it half written.
+    /// Waits for the disk, so never on the thread that draws the window:
+    /// there, [`Self::save_to`].
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        fastframe_file::write(path, self.contents()?)
+    }
+
+    /// Hands the settings file to `files`, which replaces it off this thread.
+    pub fn save_to(&self, files: &fastframe_file::Writer, path: &Path) -> std::io::Result<()> {
+        files.write(path, self.contents()?, fastframe_file::Access::Default);
+        Ok(())
+    }
+
+    fn contents(&self) -> std::io::Result<String> {
+        serde_json::to_string_pretty(&self.to_file()?).map_err(std::io::Error::other)
+    }
+
+    /// The settings as the file stores them: Messages is written as Follow
+    /// system plus a mark, so older releases still read the file.
+    fn to_file(&self) -> std::io::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self).map_err(std::io::Error::other)?;
+        if self.theme == ThemeChoice::Messages
+            && let Some(fields) = value.as_object_mut()
+        {
+            fields.insert("theme".into(), serde_json::to_value(ThemeChoice::System)?);
+            fields.insert("messages_theme".into(), true.into());
         }
-        let contents = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, contents)?;
-        std::fs::rename(&temp, path)
+        Ok(value)
     }
 
     /// Brings a file written before [`SETTINGS_VERSION`] up to date. Each
     /// step runs once: the next save records the version, so a colour chosen
     /// again afterwards is kept.
     fn migrate(&mut self) {
+        if std::mem::take(&mut self.messages_theme) && self.theme == ThemeChoice::System {
+            self.theme = ThemeChoice::Messages;
+        }
         if self.version < 1 {
             // Old files store every field, so a default colour cannot be told
             // from a chosen one; the old defaults move to the new one.
@@ -751,9 +1009,21 @@ pub struct AccountSettings {
     pub auto_download: bool,
     pub last_chat: Option<String>,
     pub notifications: bool,
+    /// Which chats notify once, then stay quiet for ten minutes.
+    pub limit_notifications: NotificationLimit,
     pub save_contacts_to_phone: bool,
     /// This account's copy of the chosen chat wallpaper image.
     pub wallpaper_image: Option<std::path::PathBuf>,
+    /// Whether this account's phone is asked for older history in the
+    /// background. Off by default: it asks the phone for history nobody
+    /// scrolled to, so an account that has never turned it on does not.
+    pub history_prefetch: bool,
+    /// The chip or label the chat list last showed, as
+    /// [`crate::model::ListFilter::key`] writes it; `None` shows every chat.
+    pub list_filter: Option<String>,
+    /// The chip the Calls page last showed, as
+    /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
+    pub call_filter: Option<String>,
 }
 
 impl Default for AccountSettings {
@@ -764,8 +1034,12 @@ impl Default for AccountSettings {
             auto_download: true,
             last_chat: None,
             notifications: true,
+            limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: true,
             wallpaper_image: None,
+            history_prefetch: false,
+            list_filter: None,
+            call_filter: None,
         }
     }
 }
@@ -778,8 +1052,12 @@ impl AccountSettings {
             auto_download: settings.auto_download,
             last_chat: settings.last_chat.clone(),
             notifications: settings.notifications,
+            limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: settings.save_contacts_to_phone,
             wallpaper_image: settings.wallpaper_image.clone(),
+            history_prefetch: false,
+            list_filter: None,
+            call_filter: None,
         }
     }
 
@@ -793,14 +1071,18 @@ impl AccountSettings {
         }
     }
 
+    /// Replaces the file whole, waiting for the disk: only before the
+    /// window's thread is running (the first account's migration).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let contents = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, contents)?;
-        std::fs::rename(&temp, path)
+        fastframe_file::write(path, contents)
+    }
+
+    /// Hands the file to `files`, which replaces it off this thread.
+    pub fn save_to(&self, files: &fastframe_file::Writer, path: &Path) -> std::io::Result<()> {
+        let contents = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        files.write(path, contents, fastframe_file::Access::Default);
+        Ok(())
     }
 }
 
@@ -852,14 +1134,11 @@ impl AccountRoster {
         self.next_id = self.next_id.max(highest + 1).max(2);
     }
 
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+    /// Hands the file to `files`, which replaces it off this thread.
+    pub fn save_to(&self, files: &fastframe_file::Writer, path: &Path) -> std::io::Result<()> {
         let contents = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, contents)?;
-        std::fs::rename(&temp, path)
+        files.write(path, contents, fastframe_file::Access::Default);
+        Ok(())
     }
 
     pub fn allocate(&mut self) -> crate::model::AccountId {
@@ -874,6 +1153,60 @@ impl AccountRoster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_defaults_to_follow_system_for_new_and_missing_settings() {
+        assert_eq!(ThemeChoice::default(), ThemeChoice::System);
+        assert_eq!(Settings::default().theme, ThemeChoice::System);
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing_path = dir.path().join("missing-settings.json");
+        assert_eq!(Settings::load(&missing_path).theme, ThemeChoice::System);
+
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(Settings::load(&path).theme, ThemeChoice::System);
+    }
+
+    /// Each theme's name goes through gettext as its own literal, so a
+    /// catalog can say it. No catalog translates these yet, and the template
+    /// is regenerated on main, so this file's own gettext call proves the
+    /// literal. "Messages" is the theme's own name, and stays.
+    #[test]
+    fn theme_names_are_asked_for_in_the_interface_language() {
+        const SOURCE: &str = include_str!("settings.rs");
+        for choice in ThemeChoice::ALL {
+            let shown = choice.said(crate::i18n::Locale::default());
+            assert_eq!(shown, choice.label(), "{choice:?}");
+            if *choice != ThemeChoice::Messages {
+                assert!(
+                    SOURCE.contains(&format!("gettext(locale, \"{}\")", choice.label())),
+                    "{choice:?}: {:?} is not a gettext literal",
+                    choice.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn explicitly_saved_themes_survive_load_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        for theme in [
+            ThemeChoice::Dark,
+            ThemeChoice::Light,
+            ThemeChoice::System,
+            ThemeChoice::Messages,
+        ] {
+            let settings = Settings {
+                theme,
+                ..Settings::default()
+            };
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).theme, theme);
+        }
+    }
 
     #[test]
     fn earlier_bundled_sound_names_still_load() {
@@ -906,6 +1239,44 @@ mod tests {
         assert_eq!(saved["font"], "inter");
     }
 
+    /// The Messages theme is saved by name, and palettes cached before
+    /// bubble styles existed keep WhatsApp's bubbles.
+    #[test]
+    fn messages_theme_round_trips_and_old_palettes_keep_whatsapp_bubbles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            theme: ThemeChoice::Messages,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        // Releases before Messages read the file, and see Follow system.
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["theme"], "system");
+        assert_eq!(written["messages_theme"], true);
+        assert_eq!(Settings::load(&path).theme, ThemeChoice::Messages);
+        // Follow system stays Follow system, without the mark.
+        let system = Settings {
+            theme: ThemeChoice::System,
+            ..Settings::default()
+        };
+        system.save(&path).unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("messages_theme")
+        );
+        assert_eq!(Settings::load(&path).theme, ThemeChoice::System);
+        // Files written by development builds before this still load.
+        let parsed: Settings = serde_json::from_str(r#"{"theme":"messages"}"#).expect("parses");
+        assert_eq!(parsed.theme, ThemeChoice::Messages);
+        let mut cached = serde_json::to_value(crate::theme::Palette::dark()).unwrap();
+        cached.as_object_mut().unwrap().remove("bubbles");
+        let cached: crate::theme::Palette = serde_json::from_value(cached).unwrap();
+        assert_eq!(cached.bubbles, crate::theme::BubbleStyle::WhatsApp);
+    }
+
     #[test]
     fn unknown_and_missing_fields_are_tolerated() {
         let parsed: Settings =
@@ -917,6 +1288,76 @@ mod tests {
         assert!(parsed.show_wallpaper);
         assert_eq!(parsed.wallpaper_color, WallpaperColor::Theme);
         assert!(parsed.pause_other_media);
+        assert_eq!(parsed.window_width, None);
+        assert_eq!(parsed.window_height, None);
+        assert_eq!(parsed.window_x, None);
+        assert_eq!(parsed.window_y, None);
+        assert!(!parsed.window_maximized);
+    }
+
+    #[test]
+    fn the_window_geometry_defaults_to_unset() {
+        // Files written before the window was remembered open with the
+        // default size.
+        let settings = Settings::default();
+        assert_eq!(
+            settings.window_geometry(),
+            fastframe_shell::window::Geometry::default()
+        );
+        let older: Settings = serde_json::from_str(r#"{"zoom":1.25}"#).unwrap();
+        assert_eq!(
+            older.window_geometry(),
+            fastframe_shell::window::Geometry::default()
+        );
+        // Half a size or position is no size or position.
+        let half = Settings {
+            window_width: Some(1280.0),
+            window_x: Some(100.0),
+            ..Settings::default()
+        };
+        assert_eq!(
+            half.window_geometry(),
+            fastframe_shell::window::Geometry::default()
+        );
+    }
+
+    /// The geometry fastframe-shell remembers lands in the settings' own
+    /// fields and comes back from a saved file unchanged.
+    #[test]
+    fn the_window_geometry_round_trips_through_the_settings_file() {
+        let geometry = fastframe_shell::window::Geometry {
+            size: Some([1280.0, 800.0]),
+            position: Some([100.0, 50.0]),
+            maximized: true,
+        };
+        let mut remembered = Settings {
+            zoom: 1.25,
+            ..Settings::default()
+        };
+        remembered.set_window_geometry(geometry);
+        assert_eq!(
+            (
+                remembered.window_width,
+                remembered.window_height,
+                remembered.window_x,
+                remembered.window_y,
+                remembered.window_maximized
+            ),
+            (Some(1280.0), Some(800.0), Some(100.0), Some(50.0), true)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        remembered.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded, remembered);
+        assert_eq!(loaded.window_geometry(), geometry);
+
+        // Without a position (Wayland) none is stored.
+        remembered.set_window_geometry(fastframe_shell::window::Geometry {
+            position: None,
+            ..geometry
+        });
+        assert_eq!((remembered.window_x, remembered.window_y), (None, None));
     }
 
     fn load_from(contents: &str) -> (Settings, serde_json::Value) {
@@ -934,7 +1375,7 @@ mod tests {
         let (settings, stored) = load_from(
             r#"{"enter_sends":false,"label_chips":true,"show_sender_pictures":true,
                 "names_from_contacts":false,"collapse_chat_list":false,
-                "save_contacts_to_phone":false}"#,
+                "save_contacts_to_phone":false,"keep_chat_list_position":true}"#,
         );
         assert!(!settings.enter_sends, "the rest of the file still loads");
         assert!(
@@ -948,6 +1389,7 @@ mod tests {
             "collapse_chat_list",
             "pause_media_while_recording",
             "pause_media_while_playing",
+            "keep_chat_list_position",
         ] {
             assert!(stored.get(key).is_none(), "{key} is dropped on save");
         }
@@ -983,6 +1425,144 @@ mod tests {
         assert!(!settings.enter_sends);
         assert!(settings.custom_theme_cache.is_none());
         assert_eq!(settings.custom_theme.as_deref(), Some("mine.json"));
+    }
+
+    #[test]
+    fn picked_devices_round_trip_and_older_files_keep_the_defaults() {
+        use crate::calls::DeviceKind;
+
+        let older: Settings = serde_json::from_str(r#"{"zoom": 1.0}"#).expect("parses");
+        assert_eq!(older.devices, DevicePreferences::default());
+        let written = serde_json::to_string(&Settings::default()).expect("writes");
+        assert!(
+            !written.contains("microphone"),
+            "the default writes no device ids: {written}"
+        );
+
+        let mut settings = Settings::default();
+        settings.devices.set(
+            DeviceKind::Microphone,
+            Some("alsa_input.usb-mic".into()),
+            Some("USB Microphone".into()),
+        );
+        settings.devices.set(
+            DeviceKind::Camera,
+            Some("1".into()),
+            Some("USB Webcam".into()),
+        );
+        settings.devices.set(
+            DeviceKind::Speaker,
+            Some(String::new()),
+            Some("Desk".into()),
+        );
+        assert_eq!(
+            settings.devices.get(DeviceKind::Microphone),
+            Some("alsa_input.usb-mic")
+        );
+        assert_eq!(
+            settings.devices.get(DeviceKind::Speaker),
+            None,
+            "an empty id is the default"
+        );
+        assert_eq!(settings.devices.name(DeviceKind::Speaker), None);
+        assert_eq!(
+            settings.devices.name(DeviceKind::Camera),
+            Some("USB Webcam")
+        );
+        let read: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).expect("writes"))
+                .expect("reads");
+        assert_eq!(read.devices, settings.devices);
+    }
+
+    /// A file from before names were saved has ids only: it loads, with no
+    /// names, and keeps the ids.
+    #[test]
+    fn picked_devices_from_before_names_load_with_their_ids() {
+        use crate::calls::DeviceKind;
+
+        let older: Settings = serde_json::from_str(
+            r#"{"devices": {"microphone": "alsa_input.usb-mic", "camera": "1"}}"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            older.devices.get(DeviceKind::Microphone),
+            Some("alsa_input.usb-mic")
+        );
+        assert_eq!(older.devices.get(DeviceKind::Camera), Some("1"));
+        assert_eq!(older.devices.name(DeviceKind::Microphone), None);
+        assert_eq!(older.devices.name(DeviceKind::Camera), None);
+    }
+
+    /// A picked device the machine lists again takes the name it has now,
+    /// whether it had none saved or another one; one not listed keeps its own.
+    #[test]
+    fn picked_devices_take_their_current_names_when_seen_again() {
+        use crate::calls::{AudioDevice, CameraDevice, DeviceKind, DeviceList};
+
+        let mut devices = DevicePreferences {
+            microphone: Some("usb-mic".into()),
+            speaker: Some("desk".into()),
+            speaker_name: Some("Old Speakers".into()),
+            camera: Some("gone".into()),
+            camera_name: Some("USB Webcam".into()),
+            ..DevicePreferences::default()
+        };
+        let list = DeviceList {
+            microphones: vec![AudioDevice {
+                id: "usb-mic".into(),
+                label: "USB Microphone".into(),
+            }],
+            speakers: vec![AudioDevice {
+                id: "desk".into(),
+                label: "Desk Speakers".into(),
+            }],
+            cameras: vec![CameraDevice {
+                id: "0".into(),
+                label: "Integrated Camera".into(),
+            }],
+        };
+        assert!(devices.refresh_names(&list));
+        assert_eq!(devices.name(DeviceKind::Microphone), Some("USB Microphone"));
+        assert_eq!(devices.name(DeviceKind::Speaker), Some("Desk Speakers"));
+        assert_eq!(
+            devices.name(DeviceKind::Camera),
+            Some("USB Webcam"),
+            "an unplugged camera keeps its saved name"
+        );
+        assert_eq!(devices.get(DeviceKind::Camera), Some("gone"));
+        assert!(!devices.refresh_names(&list), "nothing changes twice");
+    }
+
+    /// A call names a picked device it cannot find by the saved name, not
+    /// the id; a device with no saved name, or another one, is left alone.
+    #[test]
+    fn a_lost_picked_device_is_named_by_its_saved_name() {
+        use crate::calls::{DeviceKind, LostDevice};
+
+        let devices = DevicePreferences {
+            microphone: Some("alsa_input.usb-mic".into()),
+            camera: Some("cam-1".into()),
+            camera_name: Some("USB Webcam".into()),
+            ..DevicePreferences::default()
+        };
+        let mut lost = vec![
+            LostDevice {
+                kind: DeviceKind::Camera,
+                name: "cam-1".into(),
+            },
+            LostDevice {
+                kind: DeviceKind::Microphone,
+                name: "alsa_input.usb-mic".into(),
+            },
+            LostDevice {
+                kind: DeviceKind::Speaker,
+                name: "Headset".into(),
+            },
+        ];
+        devices.name_lost(&mut lost);
+        let names: Vec<&str> = lost.iter().map(|device| device.name.as_str()).collect();
+        assert_eq!(names, ["USB Webcam", "alsa_input.usb-mic", "Headset"]);
     }
 
     #[test]
@@ -1079,6 +1659,36 @@ mod tests {
             egui::Color32::from_rgb(15, 36, 36)
         );
         assert_eq!(chosen.wallpaper_background(&light), light.chat);
+    }
+
+    /// Saves handed to the file writer write the same files `save` does,
+    /// once the writer is flushed.
+    #[test]
+    fn saves_through_the_writer_land_after_a_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = fastframe_file::Writer::new();
+        let settings = Settings {
+            theme: ThemeChoice::Messages,
+            check_for_updates: false,
+            ..Settings::default()
+        };
+        let settings_path = dir.path().join("settings.json");
+        settings.save_to(&files, &settings_path).unwrap();
+        let account = AccountSettings {
+            history_prefetch: true,
+            ..AccountSettings::default()
+        };
+        let account_path = dir.path().join("accounts").join("2").join("settings.json");
+        account.save_to(&files, &account_path).unwrap();
+        let mut roster = AccountRoster::default();
+        roster.allocate();
+        let roster_path = dir.path().join("accounts.json");
+        roster.save_to(&files, &roster_path).unwrap();
+
+        assert!(files.flush(std::time::Duration::from_secs(10)));
+        assert_eq!(Settings::load(&settings_path), settings);
+        assert_eq!(AccountSettings::load(&account_path), account);
+        assert_eq!(AccountRoster::load(&roster_path).unwrap(), roster);
     }
 
     #[test]
@@ -1213,5 +1823,31 @@ mod giphy_tests {
             .filter(|key| !key.is_empty())
             .map(str::to_owned);
         assert_eq!(settings.effective_giphy_key(), expected);
+    }
+
+    #[test]
+    fn notification_limits_are_off_unless_saved() {
+        let settings: AccountSettings = serde_json::from_str(r#"{"notifications":true}"#).unwrap();
+        assert_eq!(settings.limit_notifications, NotificationLimit::Off);
+        let saved = AccountSettings {
+            limit_notifications: NotificationLimit::Group,
+            ..AccountSettings::default()
+        };
+        let again: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn a_notification_limit_names_the_chats_it_applies_to() {
+        for (limit, direct, group) in [
+            (NotificationLimit::Off, false, false),
+            (NotificationLimit::Direct, true, false),
+            (NotificationLimit::Group, false, true),
+            (NotificationLimit::Both, true, true),
+        ] {
+            assert_eq!(limit.applies(false), direct, "{limit:?} for direct chats");
+            assert_eq!(limit.applies(true), group, "{limit:?} for groups");
+        }
     }
 }

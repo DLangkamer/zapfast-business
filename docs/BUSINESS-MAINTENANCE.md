@@ -51,12 +51,12 @@ pública em `assets/business-update-public-key.hex`.
 ```powershell
 git fetch upstream --tags --prune
 git tag --list 'v*' --sort=-version:refname | Select-Object -First 10
-git log --oneline --decorate --no-merges v0.19.0..upstream/main
-git diff --stat v0.19.0..upstream/main
-git diff --name-status v0.19.0..upstream/main
+git log --oneline --decorate --no-merges v0.22.2..upstream/main
+git diff --stat v0.22.2..upstream/main
+git diff --name-status v0.22.2..upstream/main
 ```
 
-Substitua `v0.19.0` pela última tag upstream já integrada. Leia a página da
+Substitua `v0.22.2` pela última tag upstream já integrada. Leia a página da
 nova release e suas notas. Depois examine especialmente mudanças em:
 
 - `src/main.rs`, `src/paths.rs`, `src/single_instance.rs`, `src/notify.rs`;
@@ -122,7 +122,10 @@ Audite os pontos abaixo em toda integração:
    fechamento e desinstalador próprios.
 7. O workflow usado é `.github/workflows/release.yml`. Não publique usando o
    empacotamento multiplataforma original enquanto ele ainda referenciar
-   `crmne/zapfast`.
+   `crmne/zapfast`. O pacote MSI do upstream (`packaging/windows/zapfast.wxs`)
+   ainda tem a identidade do ZapFast original: não o compile para o Business.
+   O `Dockerfile` da raiz é o servidor Business; o ambiente de verificação do
+   upstream, usado pelo Takt, ficou em `Dockerfile.checks`.
 
 Buscas úteis para encontrar regressões:
 

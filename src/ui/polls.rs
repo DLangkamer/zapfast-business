@@ -8,12 +8,25 @@ use egui::{Align, Layout, Sense, Stroke, pos2, vec2};
 
 pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     let palette = app.palette;
+    let locale = app.locale;
     ui.horizontal(|ui| {
         theme::icon(ui, Icon::ListChecks, 20.0, palette.accent);
-        theme::text(ui, "Create poll", theme::bold(18.0), palette.text);
+        theme::text(
+            ui,
+            crate::i18n::gettext(locale, "Create poll"),
+            theme::bold(18.0),
+            palette.text,
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::icon_button(ui, Icon::X, 16.0, palette.secondary, palette.text, "Close")
-                .clicked()
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                16.0,
+                palette.secondary,
+                palette.text,
+                &crate::i18n::gettext(locale, "Close"),
+            )
+            .clicked()
             {
                 app.actions.push(Action::CloseDialog);
             }
@@ -21,28 +34,39 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     });
     ui.add_space(8.0);
     ui.add_enabled_ui(!app.poll_creating, |ui| {
-        theme::text(ui, "Question", theme::medium(13.5), palette.secondary);
+        theme::text(
+            ui,
+            crate::i18n::gettext(locale, "Question"),
+            theme::medium(13.5),
+            palette.secondary,
+        );
         let format = egui::TextFormat::simple(theme::regular(14.0), palette.text);
-        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-            crate::bidi::layout_field(ui, text.as_str(), &format, wrap)
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+            crate::bidi::layout_field(ui, text.as_str(), &format)
         };
         let question_align = if crate::bidi::base_rtl(&app.poll_draft.question) {
             Align::RIGHT
         } else {
             Align::LEFT
         };
+        let question_hint = crate::i18n::gettext(locale, "Ask a question");
         ui.add(
             egui::TextEdit::singleline(&mut app.poll_draft.question)
                 .id_salt("poll-question")
-                .hint_text("Ask a question")
+                .hint_text(question_hint)
                 .char_limit(255)
                 .font(theme::regular(14.0))
                 .desired_width(f32::INFINITY)
-                .horizontal_align(question_align)
+                .align(egui::Align2([question_align, egui::Align::TOP]))
                 .layouter(&mut layouter),
         );
         ui.add_space(8.0);
-        theme::text(ui, "Answers", theme::medium(13.5), palette.secondary);
+        theme::text(
+            ui,
+            crate::i18n::gettext(locale, "Answers"),
+            theme::medium(13.5),
+            palette.secondary,
+        );
         let height = (ui.ctx().content_rect().height() - 320.0).clamp(90.0, 330.0);
         let mut remove = None;
         let removable = app.poll_draft.options.len() > 2;
@@ -51,10 +75,9 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             .max_height(height)
             .show(ui, |ui| {
                 let answer_format = egui::TextFormat::simple(theme::regular(14.0), palette.text);
-                let mut answer_layouter =
-                    |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-                        crate::bidi::layout_field(ui, text.as_str(), &answer_format, wrap)
-                    };
+                let mut answer_layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+                    crate::bidi::layout_field(ui, text.as_str(), &answer_format)
+                };
                 for (index, answer) in app.poll_draft.options.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         let width = (ui.available_width() - 32.0).max(100.0);
@@ -63,14 +86,16 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         } else {
                             Align::LEFT
                         };
+                        let answer_hint = crate::i18n::gettext(locale, "Answer {index}")
+                            .replace("{index}", &(index + 1).to_string());
                         ui.add(
                             egui::TextEdit::singleline(answer)
                                 .id_salt(("poll-answer", index))
-                                .hint_text(format!("Answer {}", index + 1))
+                                .hint_text(answer_hint)
                                 .char_limit(100)
                                 .font(theme::regular(14.0))
                                 .desired_width(width)
-                                .horizontal_align(answer_align)
+                                .align(egui::Align2([answer_align, egui::Align::TOP]))
                                 .layouter(&mut answer_layouter),
                         );
                         if removable
@@ -80,7 +105,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                                 14.0,
                                 palette.dim,
                                 palette.text,
-                                "Remove answer",
+                                &crate::i18n::gettext(locale, "Remove answer"),
                             )
                             .clicked()
                         {
@@ -93,16 +118,23 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             app.poll_draft.options.remove(index);
         }
         if app.poll_draft.options.len() < 12
-            && theme::soft_button(ui, &palette, Some(Icon::Plus), "Add answer", false).clicked()
+            && theme::soft_button(
+                ui,
+                &palette,
+                Some(Icon::Plus),
+                &crate::i18n::gettext(locale, "Add answer"),
+                false,
+            )
+            .clicked()
         {
             app.poll_draft.options.push(String::new());
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            widgets::switch(ui, &palette, &mut app.poll_draft.multiple);
+            widgets::switch(ui, &mut app.poll_draft.multiple);
             theme::text(
                 ui,
-                "Allow multiple answers",
+                crate::i18n::gettext(locale, "Allow multiple answers"),
                 theme::regular(13.5),
                 palette.text,
             );
@@ -111,27 +143,29 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     ui.add_space(8.0);
     let valid = app.poll_draft.validated();
     if let Err(error) = valid.as_ref() {
-        theme::text(ui, *error, theme::regular(12.0), palette.dim);
+        theme::text(ui, error.said(locale), theme::regular(12.0), palette.dim);
     }
     ui.horizontal(|ui| {
-        if theme::soft_button(ui, &palette, None, "Cancel", false).clicked() {
+        if theme::soft_button(
+            ui,
+            &palette,
+            None,
+            &crate::i18n::gettext(locale, "Cancel"),
+            false,
+        )
+        .clicked()
+        {
             app.actions.push(Action::CloseDialog);
         }
         ui.add_enabled_ui(
             valid.is_ok() && !app.poll_creating && app.link.is_connected(),
             |ui| {
-                if theme::pill_button(
-                    ui,
-                    &palette,
-                    if app.poll_creating {
-                        "Sending…"
-                    } else {
-                        "Send poll"
-                    },
-                    true,
-                )
-                .clicked()
-                {
+                let button_label = if app.poll_creating {
+                    crate::i18n::gettext(locale, "Sending…")
+                } else {
+                    crate::i18n::gettext(locale, "Send poll")
+                };
+                if theme::pill_button(ui, &palette, &button_label, true).clicked() {
                     app.actions.push(Action::CreatePoll {
                         chat: chat.into(),
                         draft: app.poll_draft.clone(),
@@ -142,9 +176,11 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn ballot(
     ui: &mut egui::Ui,
     palette: &Palette,
+    locale: crate::i18n::Locale,
     message: &Message,
     width: f32,
     enabled: bool,
@@ -177,9 +213,9 @@ pub fn ballot(
             theme::text(
                 ui,
                 if state.selectable == 1 {
-                    "Select one answer"
+                    crate::i18n::gettext(locale, "Select one answer")
                 } else {
-                    "Select answers"
+                    crate::i18n::gettext(locale, "Select answers")
                 },
                 theme::regular(11.5),
                 palette.secondary,
@@ -265,7 +301,7 @@ pub fn ballot(
                     )
                 });
                 response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::WidgetType::Checkbox, active, selected, option)
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, active, selected, option)
                 });
                 if active
                     && response
@@ -281,19 +317,20 @@ pub fn ballot(
                 }
             }
             let detail = if pending {
-                "Sending vote…".to_owned()
+                crate::i18n::gettext(locale, "Sending vote…")
             } else if state.refresh_failed {
-                "Waiting for your phone · earlier votes may be missing".into()
-            } else if state.refreshing && !state.history_complete {
-                "Loading earlier votes from your phone…".into()
-            } else if !state.history_complete {
-                "Earlier votes have not been loaded yet".into()
-            } else {
-                format!(
-                    "{} {}",
-                    state.voters,
-                    if state.voters == 1 { "voter" } else { "voters" }
+                crate::i18n::gettext(
+                    locale,
+                    "Waiting for your phone · earlier votes may be missing",
                 )
+            } else if state.refreshing && !state.history_complete {
+                crate::i18n::gettext(locale, "Loading earlier votes from your phone…")
+            } else if !state.history_complete {
+                crate::i18n::gettext(locale, "Earlier votes have not been loaded yet")
+            } else {
+                crate::i18n::ngettext(locale, "{} voter", "{} voters", state.voters as u32)
+                    .replace("{}", &state.voters.to_string())
+                    .into()
             };
             let line = widgets::line(
                 ui,
@@ -310,12 +347,17 @@ pub fn ballot(
             if !state.can_vote {
                 widgets::rich_text(
                     ui,
-                    "Voting key unavailable · use your phone",
+                    &crate::i18n::gettext(locale, "Voting key unavailable · use your phone"),
                     theme::regular(11.0),
                     palette.dim,
                 );
             } else if !enabled {
-                theme::text(ui, "Reconnect to vote", theme::regular(11.0), palette.dim);
+                theme::text(
+                    ui,
+                    crate::i18n::gettext(locale, "Reconnect to vote"),
+                    theme::regular(11.0),
+                    palette.dim,
+                );
             }
         });
     if enabled
@@ -334,6 +376,7 @@ pub fn ballot(
 pub fn results_button(
     ui: &mut egui::Ui,
     palette: &Palette,
+    locale: crate::i18n::Locale,
     message: &Message,
     width: f32,
     actions: &mut Vec<Action>,
@@ -354,8 +397,10 @@ pub fn results_button(
             Sense::hover()
         },
     );
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Show votes"));
+    let show_votes = crate::i18n::gettext(locale, "Show votes");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, show_votes.as_ref())
+    });
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             super::conversation::bubble_id(&message.chat, &message.id).with("poll-results-rect"),
@@ -381,7 +426,7 @@ pub fn results_button(
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
-        "Show votes",
+        crate::i18n::gettext(locale, "Show votes"),
         theme::medium(13.5),
         if enabled {
             palette.link
@@ -404,11 +449,24 @@ pub fn results_button(
 
 pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
     let palette = app.palette;
+    let locale = app.locale;
     ui.horizontal(|ui| {
-        theme::text(ui, "Poll results", theme::semibold(18.0), palette.text);
+        theme::text(
+            ui,
+            crate::i18n::gettext(locale, "Poll results"),
+            theme::semibold(18.0),
+            palette.text,
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::icon_button(ui, Icon::X, 16.0, palette.secondary, palette.text, "Close")
-                .clicked()
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                16.0,
+                palette.secondary,
+                palette.text,
+                &crate::i18n::gettext(locale, "Close"),
+            )
+            .clicked()
             {
                 app.actions.push(Action::CloseDialog);
             }
@@ -422,7 +480,7 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
     else {
         widgets::rich_text(
             ui,
-            "This poll is no longer available.",
+            &crate::i18n::gettext(locale, "This poll is no longer available."),
             theme::regular(14.0),
             palette.secondary,
         );
@@ -441,7 +499,10 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
     if !state.history_complete {
         widgets::rich_text(
             ui,
-            "Earlier votes may still be missing. Results update as they arrive.",
+            &crate::i18n::gettext(
+                locale,
+                "Earlier votes may still be missing. Results update as they arrive.",
+            ),
             theme::regular(12.0),
             palette.secondary,
         );
@@ -472,7 +533,8 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
                     label.paint(ui, rect.min, palette.text);
                     theme::text(
                         ui,
-                        format!("{count} {}", if count == 1 { "vote" } else { "votes" }),
+                        crate::i18n::ngettext(locale, "{} vote", "{} votes", count as u32)
+                            .replace("{}", &count.to_string()),
                         theme::regular(12.0),
                         palette.secondary,
                     );
@@ -512,10 +574,10 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
                         });
                     });
                 }
-                if voters.len() < count {
+                if !state.hide_voter_names && voters.len() < count {
                     theme::text(
                         ui,
-                        "Participant details are not available yet",
+                        crate::i18n::gettext(locale, "Participant details are not available yet"),
                         theme::regular(12.0),
                         palette.secondary,
                     );
@@ -567,7 +629,16 @@ mod tests {
         };
         let mut actions = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ballot(ui, &Palette::dark(), &row, 320.0, true, false, &mut actions)
+            ballot(
+                ui,
+                &Palette::dark(),
+                crate::i18n::Locale::English,
+                &row,
+                320.0,
+                true,
+                false,
+                &mut actions,
+            )
         });
         output.textures_delta.clear();
         assert!(
@@ -581,7 +652,16 @@ mod tests {
         state.refreshing = true;
         actions.clear();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ballot(ui, &Palette::dark(), &row, 320.0, true, false, &mut actions)
+            ballot(
+                ui,
+                &Palette::dark(),
+                crate::i18n::Locale::English,
+                &row,
+                320.0,
+                true,
+                false,
+                &mut actions,
+            )
         });
         output.textures_delta.clear();
         assert!(

@@ -44,6 +44,12 @@ jobs:
       - run: rustup target add x86_64-pc-windows-msvc
       - name: Compilar
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        # The program must start without the Visual C++ runtime installed.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      - name: Verificar dependências do Windows
+        shell: pwsh
+        run: ./packaging/windows/check-runtime.ps1 -Binary target/x86_64-pc-windows-msvc/release/zapfast-business.exe
       - name: Criar pacote portátil
         shell: pwsh
         run: |

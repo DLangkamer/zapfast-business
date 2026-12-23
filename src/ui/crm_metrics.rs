@@ -11,7 +11,7 @@ use crate::theme::{self, Icon, Palette};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let tab_id = egui::Id::new("crm_metrics_selected_tab");
+    let tab_id = egui::Id::unique("crm_metrics_selected_tab");
     let mut selected_tab: usize = ui.data_mut(|d| d.get_temp(tab_id)).unwrap_or(0);
 
     ui.vertical(|ui| {
@@ -252,7 +252,7 @@ struct AdStats {
 }
 
 pub fn render_attribution_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
-    let period_id = egui::Id::new("crm_attribution_period_filter");
+    let period_id = egui::Id::unique("crm_attribution_period_filter");
     let mut period_days: u32 = ui.data_mut(|d| d.get_temp(period_id)).unwrap_or(30);
 
     // Period selector header

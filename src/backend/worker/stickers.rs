@@ -71,6 +71,7 @@ const PACK_LIMIT: usize = 60;
 
 /// Zips, uploads, and builds a sticker pack message from a pack's files.
 async fn prepare_sticker_pack(
+    locale: crate::i18n::Locale,
     client: &Client,
     name: String,
     publisher: String,
@@ -89,14 +90,16 @@ async fn prepare_sticker_pack(
     }
     let first = stickers
         .first()
-        .ok_or("This pack has no stickers")?
+        .ok_or_else(|| crate::i18n::gettext(locale, "This pack has no stickers").into_owned())?
         .0
         .clone();
     let (cover, thumbnail) =
         tokio::task::spawn_blocking(move || super::super::sticker_import::pack_art(&first))
             .await
             .map_err(|error| error.to_string())?
-            .ok_or("Could not draw the pack's cover")?;
+            .ok_or_else(|| {
+                crate::i18n::gettext(locale, "Could not draw the pack's cover").into_owned()
+            })?;
     let pack_id: String = rand::random::<[u8; 16]>()
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -130,7 +133,9 @@ async fn prepare_sticker_pack(
         .sticker_pack_message
         .as_option()
         .map(sticker_pack_content)
-        .ok_or("Could not build the pack message")?;
+        .ok_or_else(|| {
+            crate::i18n::gettext(locale, "Could not build the pack message").into_owned()
+        })?;
     Ok(Prepared {
         message,
         content,
@@ -155,6 +160,10 @@ const RECEIVED_SHELF: usize = 200;
 /// Archive marker: favorites the phone synced before ZapFast followed them
 /// have been replayed.
 pub(super) const FAVORITES_RECOVERED: &str = "favorite_stickers_recovered_v1";
+
+/// The phone's "Keep chats archived" lives in RegularLow too, and syncs
+/// from before ZapFast followed it consumed it, so it needs the same replay.
+pub(super) const UNARCHIVE_SETTING_RECOVERED: &str = "unarchive_setting_recovered_v1";
 
 /// A favorite sticker the phone told us about, fetched by its references.
 /// The filehash is the plaintext SHA-256, which an unencrypted sticker (one
@@ -216,35 +225,37 @@ pub(super) struct FavoritePush {
 fn action_of_message(
     sticker: &wa::message::StickerMessage,
 ) -> wa::sync_action_value::StickerAction {
-    wa::sync_action_value::StickerAction {
-        url: sticker.url.clone(),
-        file_enc_sha256: sticker.file_enc_sha256.clone(),
-        media_key: sticker.media_key.clone(),
-        mimetype: sticker.mimetype.clone(),
-        height: sticker.height,
-        width: sticker.width,
-        direct_path: sticker.direct_path.clone(),
-        file_length: sticker.file_length,
-        is_lottie: sticker.is_lottie,
-        is_avatar_sticker: sticker.is_avatar,
-        ..Default::default()
+    {
+        let mut proto = wa::sync_action_value::StickerAction::default();
+        proto.url = sticker.url.clone();
+        proto.file_enc_sha256 = sticker.file_enc_sha256.clone();
+        proto.media_key = sticker.media_key.clone();
+        proto.mimetype = sticker.mimetype.clone();
+        proto.height = sticker.height;
+        proto.width = sticker.width;
+        proto.direct_path = sticker.direct_path.clone();
+        proto.file_length = sticker.file_length;
+        proto.is_lottie = sticker.is_lottie;
+        proto.is_avatar_sticker = sticker.is_avatar;
+        proto
     }
 }
 
 /// References from the phone's recent-sticker list.
 fn action_of_metadata(sticker: &wa::StickerMetadata) -> wa::sync_action_value::StickerAction {
-    wa::sync_action_value::StickerAction {
-        url: sticker.url.clone(),
-        file_enc_sha256: sticker.file_enc_sha256.clone(),
-        media_key: sticker.media_key.clone(),
-        mimetype: sticker.mimetype.clone(),
-        height: sticker.height,
-        width: sticker.width,
-        direct_path: sticker.direct_path.clone(),
-        file_length: sticker.file_length,
-        is_lottie: sticker.is_lottie,
-        is_avatar_sticker: sticker.is_avatar_sticker,
-        ..Default::default()
+    {
+        let mut proto = wa::sync_action_value::StickerAction::default();
+        proto.url = sticker.url.clone();
+        proto.file_enc_sha256 = sticker.file_enc_sha256.clone();
+        proto.media_key = sticker.media_key.clone();
+        proto.mimetype = sticker.mimetype.clone();
+        proto.height = sticker.height;
+        proto.width = sticker.width;
+        proto.direct_path = sticker.direct_path.clone();
+        proto.file_length = sticker.file_length;
+        proto.is_lottie = sticker.is_lottie;
+        proto.is_avatar_sticker = sticker.is_avatar_sticker;
+        proto
     }
 }
 
@@ -265,24 +276,26 @@ async fn push_favorite(client: &Client, push: FavoritePush) -> Result<Vec<u8>, S
             .upload(bytes, MediaType::Sticker, UploadOptions::default())
             .await
             .map_err(|error| error.to_string())?;
-        action = wa::sync_action_value::StickerAction {
-            url: Some(upload.url),
-            file_enc_sha256: Some(upload.file_enc_sha256.to_vec()),
-            media_key: Some(upload.media_key.to_vec()),
-            mimetype: Some("image/webp".to_owned()),
-            width: size.map(|(width, _)| width),
-            height: size.map(|(_, height)| height),
-            direct_path: Some(upload.direct_path),
-            file_length: Some(upload.file_length),
-            ..Default::default()
+        action = {
+            let mut proto = wa::sync_action_value::StickerAction::default();
+            proto.url = Some(upload.url);
+            proto.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+            proto.media_key = Some(upload.media_key.to_vec());
+            proto.mimetype = Some("image/webp".to_owned());
+            proto.width = size.map(|(width, _)| width);
+            proto.height = size.map(|(_, height)| height);
+            proto.direct_path = Some(upload.direct_path);
+            proto.file_length = Some(upload.file_length);
+            proto
         };
     }
     action.is_favorite = Some(push.favorite);
     let encoded = action.encode_to_vec();
-    let value = wa::SyncActionValue {
-        sticker_action: MessageField::some(action),
-        timestamp: Some(push.updated_at),
-        ..Default::default()
+    let value = {
+        let mut proto = wa::SyncActionValue::default();
+        proto.sticker_action = MessageField::some(action);
+        proto.timestamp = Some(push.updated_at);
+        proto
     };
     client
         .send_app_state_action(&schemas::FAVORITE_STICKER, &[&filehash], &value)
@@ -299,8 +312,7 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
-            let base = message.get_base_message();
-            let sticker = base.sticker_message.as_option()?;
+            let sticker = sticker_of(message.base_message())?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
                 sticker.file_enc_sha256.as_deref(),
@@ -319,6 +331,9 @@ impl Worker {
         let hidden = |hash: &str, used: i64| removed.get(hash).is_some_and(|at| *at >= used);
         let mut seen = HashSet::new();
         let mut list: Vec<(i64, PathBuf, String)> = Vec::new();
+        // Where each sticker is in `list`, so a later use of one already
+        // listed moves it up instead of leaving it at the phone's older time.
+        let mut listed: HashMap<String, usize> = HashMap::new();
         if let Ok(phone) = self.archive.phone_stickers() {
             for sticker in phone {
                 if let Some(path) = sticker.path
@@ -326,6 +341,7 @@ impl Worker {
                     && !hidden(&sticker.hash, sticker.last_used)
                     && seen.insert(sticker.hash.clone())
                 {
+                    listed.insert(sticker.hash.clone(), list.len());
                     list.push((sticker.last_used, path, sticker.hash));
                 }
             }
@@ -334,7 +350,16 @@ impl Worker {
             Ok(rows) => {
                 for sticker in rows {
                     let hash = archived_hash(&sticker);
-                    if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
+                    // Audio and Lottie stickers were once known by their file
+                    // here, and removed from Recent under it.
+                    let file = sticker.path.display().to_string();
+                    if hidden(&file, sticker.last_used) {
+                        continue;
+                    }
+                    if let Some(&index) = listed.get(&hash) {
+                        list[index].0 = list[index].0.max(sticker.last_used);
+                    } else if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
+                        listed.insert(hash.clone(), list.len());
                         list.push((sticker.last_used, sticker.path, hash));
                     }
                 }
@@ -432,14 +457,15 @@ impl Worker {
             return;
         };
         tokio::spawn(async move {
-            let value = wa::SyncActionValue {
-                remove_recent_sticker_action: MessageField::some(
-                    wa::sync_action_value::RemoveRecentStickerAction {
-                        last_sticker_sent_ts: Some(now_millis()),
-                    },
-                ),
-                timestamp: Some(now_millis()),
-                ..Default::default()
+            let value = {
+                let mut proto = wa::SyncActionValue::default();
+                proto.remove_recent_sticker_action = MessageField::some({
+                    let mut proto = wa::sync_action_value::RemoveRecentStickerAction::default();
+                    proto.last_sticker_sent_ts = Some(now_millis());
+                    proto
+                });
+                proto.timestamp = Some(now_millis());
+                proto
             };
             if let Err(error) = client
                 .send_app_state_action(&schemas::REMOVE_RECENT_STICKER, &[&filehash], &value)
@@ -455,7 +481,10 @@ impl Worker {
         let hash = match super::super::sticker_store::save(&self.dirs.saved_sticker_dir(), path) {
             Ok(hash) => hash,
             Err(error) => {
-                self.emit(Event::Error(format!("Could not add to favorites: {error}")));
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not add to favorites: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
                 return;
             }
         };
@@ -585,7 +614,7 @@ impl Worker {
             .into_iter()
             .filter_map(|raw| wa::Message::decode_from_slice(&raw).ok())
             .find_map(|message| {
-                let sticker = message.get_base_message().sticker_message.as_option()?;
+                let sticker = message.base_message().sticker_message.as_option()?;
                 let matches =
                     sticker_hash(sticker.file_sha256.as_deref(), None).as_deref() == Some(hash);
                 (matches && sticker.direct_path.is_some()).then(|| action_of_message(sticker))
@@ -642,7 +671,7 @@ impl Worker {
             return;
         };
         // Syncd timestamps are milliseconds; a missing one reads as the epoch.
-        let stamped = update.timestamp.timestamp_millis();
+        let stamped = update.timestamp.as_millis();
         if let Ok(Some(known)) = self.archive.favorite_sticker(&hash)
             && !known.pushed
             && known.updated_at > stamped
@@ -722,7 +751,9 @@ impl Worker {
         tokio::spawn(async move {
             let mut result = Err("no download references".to_owned());
             for download in &candidates {
-                result = download_attachment(&client, download, &dir, &path).await;
+                result =
+                    download_attachment(&client, download, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT)
+                        .await;
                 if result.is_ok() {
                     break;
                 }
@@ -766,7 +797,7 @@ impl Worker {
             candidates.extend(rows.into_iter().filter_map(|sticker| {
                 let raw = sticker.raw.as_deref()?;
                 let message = wa::Message::decode_from_slice(raw).ok()?;
-                let found = message.get_base_message().sticker_message.as_option()?;
+                let found = message.base_message().sticker_message.as_option()?;
                 (sticker_hash(found.file_sha256.as_deref(), None).as_deref() == Some(hash))
                     .then_some(sticker.path)
             }));
@@ -885,9 +916,10 @@ impl Worker {
         }
     }
 
-    /// Favorites saved on the phone before ZapFast followed them were already
-    /// consumed by earlier syncs, and incremental syncs never repeat them.
-    /// Rebuilds the collection holding them once, so they replay.
+    /// Favorites saved on the phone before ZapFast followed them, and the
+    /// phone's "Keep chats archived", were already consumed by earlier syncs,
+    /// and incremental syncs never repeat them. Rebuilds the collection
+    /// holding them once, so they replay.
     pub(super) fn recover_favorites(&mut self) {
         if self.favorites_recovered
             || self.favorites_recovering
@@ -899,7 +931,7 @@ impl Worker {
             return;
         };
         self.favorites_recovering = true;
-        log::info!("reading favorite stickers from the phone");
+        log::info!("reading favorite stickers and chat settings from the phone");
         let commands = self.commands.clone();
         tokio::spawn(async move {
             use whatsapp_rust::WAPatchName;
@@ -912,7 +944,9 @@ impl Worker {
             {
                 Ok(report) => report.synced.contains(&WAPatchName::RegularLow),
                 Err(error) => {
-                    log::warn!("could not read favorite stickers from the phone: {error}");
+                    log::warn!(
+                        "could not read favorite stickers and chat settings from the phone: {error}"
+                    );
                     false
                 }
             };
@@ -926,13 +960,15 @@ impl Worker {
         self.favorites_recovering = false;
         if !complete {
             log::warn!(
-                "favorite stickers from the phone not read yet; retrying on the next connection"
+                "favorite stickers and chat settings from the phone not read yet; retrying on the next connection"
             );
             return;
         }
         self.favorites_recovered = true;
-        if let Err(error) = self.archive.set_meta(FAVORITES_RECOVERED, "complete") {
-            log::warn!("could not record the favorite sticker sync: {error}");
+        for key in [FAVORITES_RECOVERED, UNARCHIVE_SETTING_RECOVERED] {
+            if let Err(error) = self.archive.set_meta(key, "complete") {
+                log::warn!("could not record the chat settings replay: {error}");
+            }
         }
     }
 
@@ -947,15 +983,17 @@ impl Worker {
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
             .and_then(|message| {
                 message
-                    .get_base_message()
+                    .base_message()
                     .sticker_pack_message
                     .as_option()
                     .cloned()
             });
         let Some(pack) = pack else {
-            self.emit(Event::StickerPackPreview(Err(
-                "This sticker pack is no longer available".to_owned(),
-            )));
+            self.emit(Event::StickerPackPreview(Err(crate::i18n::gettext(
+                self.locale,
+                "This sticker pack is no longer available",
+            )
+            .into_owned())));
             return;
         };
         let name = pack.name.clone().unwrap_or_default();
@@ -982,24 +1020,31 @@ impl Worker {
             return;
         }
         let Some(client) = self.client.clone() else {
-            self.emit(Event::StickerPackPreview(Err(
-                "Connect to WhatsApp to open this sticker pack".to_owned(),
-            )));
+            self.emit(Event::StickerPackPreview(Err(crate::i18n::gettext(
+                self.locale,
+                "Connect to WhatsApp to open this sticker pack",
+            )
+            .into_owned())));
             return;
         };
         if attachment_is_too_large(pack.file_length) {
-            self.emit(Event::StickerPackPreview(Err(
-                ATTACHMENT_LIMIT_ERROR.to_owned()
-            )));
+            self.emit(Event::StickerPackPreview(Err(attachment_limit_text(
+                self.locale,
+            ))));
             return;
         }
         let commands = self.commands.clone();
+        let locale = self.locale;
+
         tokio::spawn(async move {
             let result = async {
                 let zip = client
-                    .download(&pack)
+                    .download(&pack, Default::default())
                     .await
-                    .map_err(|error| format!("Could not download the sticker pack: {error}"))?;
+                    .map_err(|error| {
+                        crate::i18n::gettext(locale, "Could not download the sticker pack: {error}")
+                            .replace("{error}", &error.to_string())
+                    })?;
                 let stickers: Vec<(String, Vec<String>)> = pack
                     .stickers
                     .iter()
@@ -1045,16 +1090,24 @@ impl Worker {
         match super::super::sticker_import::copy_pack(dir, &self.packs_dir(), name) {
             Ok(name) => {
                 self.emit_stickers();
-                self.emit(Event::Info(format!("Added sticker pack \"{name}\"")));
+                self.emit(Event::Info(
+                    crate::i18n::gettext(self.locale, "Added sticker pack \"{name}\"")
+                        .replace("{name}", &name.to_string()),
+                ));
             }
-            Err(error) => self.emit(Event::Error(format!("Could not add sticker pack: {error}"))),
+            Err(error) => self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Could not add sticker pack: {error}")
+                    .replace("{error}", &sticker_failure(self.locale, &error)),
+            )),
         }
     }
 
     /// Sends one of our packs to a chat as a WhatsApp sticker pack.
     pub(super) fn send_sticker_pack(&mut self, chat: ChatId, dir: PathBuf) {
         let Some(client) = self.client.clone() else {
-            self.emit(Event::Error("Not connected to WhatsApp".to_owned()));
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
             return;
         };
         let Some(pack) = self
@@ -1068,10 +1121,13 @@ impl Worker {
         let commands = self.commands.clone();
         let media = self.dirs.media_cache_dir();
         let me = self.me();
+        let locale = self.locale;
+
         tokio::spawn(async move {
             let outcome = async {
                 let prepared =
-                    prepare_sticker_pack(&client, pack.name, publisher, pack.stickers).await?;
+                    prepare_sticker_pack(locale, &client, pack.name, publisher, pack.stickers)
+                        .await?;
                 file_outbound(&client, &chat, &me, &media, prepared, None, Vec::new()).await
             }
             .await;
@@ -1081,13 +1137,20 @@ impl Worker {
                         chat,
                         row: Box::new(row),
                         raw,
+                        turn: None,
                     });
                 }
                 Err(error) => {
                     let _ = commands.send(Command::Sent {
                         chat,
                         id: String::new(),
-                        error: Some(format!("Could not send the sticker pack: {error}")),
+                        error: Some(
+                            crate::i18n::gettext(
+                                locale,
+                                "Could not send the sticker pack: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        ),
                     });
                 }
             }
@@ -1104,7 +1167,7 @@ impl Worker {
             .action
             .last_sticker_sent_ts
             .map(seconds)
-            .unwrap_or_else(|| update.timestamp.timestamp());
+            .unwrap_or_else(|| update.timestamp.as_secs());
         if let Err(error) = self.archive.remove_recent_sticker(&hash, at) {
             log::warn!("could not remove a recent sticker: {error}");
         }
@@ -1118,15 +1181,17 @@ mod tests {
 
     #[test]
     fn a_shared_sticker_pack_reads_as_a_pack_in_the_chat() {
-        let message = wa::Message {
-            sticker_pack_message: MessageField::some(wa::message::StickerPackMessage {
-                name: Some("Ducks".into()),
-                publisher: Some("Ada".into()),
-                caption: Some("  ".into()),
-                stickers: vec![Default::default(); 3],
-                ..Default::default()
-            }),
-            ..Default::default()
+        let message = {
+            let mut proto = wa::Message::default();
+            proto.sticker_pack_message = MessageField::some({
+                let mut proto = wa::message::StickerPackMessage::default();
+                proto.name = Some("Ducks".into());
+                proto.publisher = Some("Ada".into());
+                proto.caption = Some("  ".into());
+                proto.stickers = vec![Default::default(); 3];
+                proto
+            });
+            proto
         };
         assert_eq!(
             classify(&message),
@@ -1181,18 +1246,20 @@ mod tests {
         use base64::Engine;
         use sha2::{Digest, Sha256};
         let filehash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bytes));
-        let action = wa::sync_action_value::StickerAction {
-            url: Some("https://mmg.whatsapp.net/v/t62.15575-24/sticker.enc?oh=x&oe=y".into()),
-            file_enc_sha256: Some(vec![9; 32]),
-            media_key: Some(vec![7; 32]),
-            mimetype: Some("image/webp".into()),
-            height: Some(512),
-            width: Some(512),
-            direct_path: Some("/v/t62.15575-24/sticker.enc?oh=x&oe=y".into()),
-            file_length: Some(bytes.len() as u64),
-            is_favorite: Some(favorite),
-            device_id_hint: Some(0),
-            ..Default::default()
+        let action = {
+            let mut proto = wa::sync_action_value::StickerAction::default();
+            proto.url =
+                Some("https://mmg.whatsapp.net/v/t62.15575-24/sticker.enc?oh=x&oe=y".into());
+            proto.file_enc_sha256 = Some(vec![9; 32]);
+            proto.media_key = Some(vec![7; 32]);
+            proto.mimetype = Some("image/webp".into());
+            proto.height = Some(512);
+            proto.width = Some(512);
+            proto.direct_path = Some("/v/t62.15575-24/sticker.enc?oh=x&oe=y".into());
+            proto.file_length = Some(bytes.len() as u64);
+            proto.is_favorite = Some(favorite);
+            proto.device_id_hint = Some(0);
+            proto
         };
         wa_events::FavoriteStickerUpdate::builder()
             .filehash(filehash)
@@ -1280,6 +1347,454 @@ mod tests {
         }
     }
 
+    /// Archives a sticker we sent in `chat` whose file was never fetched,
+    /// with the references a download needs.
+    fn sent_sticker_without_file(worker: &Worker, chat: &str, id: &str, at: i64) {
+        sent_sticker(worker, chat, id, at, None);
+    }
+
+    fn sent_sticker(worker: &Worker, chat: &str, id: &str, at: i64, path: Option<PathBuf>) {
+        use crate::model::{Content, Media, MediaState};
+        let mut message = crate::archive::tests::message(chat, id, at, true);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: 100,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path,
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: None,
+        };
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.direct_path = Some(format!("/v/t62.15575-24/{id}.enc"));
+        sticker.media_key = Some(vec![1; 32]);
+        sticker.file_enc_sha256 = Some(vec![2; 32]);
+        sticker.file_sha256 = Some(vec![3; 32]);
+        sticker.file_length = Some(100);
+        sticker.mimetype = Some("image/webp".into());
+        let mut raw = wa::Message::default();
+        raw.sticker_message = MessageField::some(sticker);
+        let raw = raw.encode_to_vec();
+        worker
+            .archive
+            .insert_message(&message, Some(&raw))
+            .expect("inserted");
+    }
+
+    /// A worker with a client that is built but never connected, so the
+    /// downloads it starts never reach the network.
+    async fn picker_worker() -> (
+        Worker,
+        tempfile::TempDir,
+        Bot,
+        mpsc::UnboundedReceiver<Command>,
+        std::sync::mpsc::Receiver<Event>,
+    ) {
+        let (mut worker, root, events, commands) = sticker_worker();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            &root.path().join("session.db").to_string_lossy(),
+        )
+        .await
+        .expect("store");
+        let bot = Bot::builder()
+            .with_backend(store)
+            .build()
+            .await
+            .expect("bot");
+        worker.client = Some(bot.client());
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        (worker, root, bot, commands, events)
+    }
+
+    /// A sticker the phone listed long ago and we just sent goes to the top
+    /// of Recent: the newer use wins, not the phone's older one.
+    #[tokio::test]
+    async fn a_sticker_sent_again_moves_to_the_top_of_recent() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let file = |name: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"webp").unwrap();
+            path
+        };
+        // The phone's: ours (the hash a sent copy has) long ago, another later.
+        let ours = super::super::sticker_hash(Some(&[3; 32]), Some(&[2; 32])).unwrap();
+        let ours_path = file("ours.webp");
+        let other_path = file("other.webp");
+        for (hash, path, used) in [(ours.as_str(), &ours_path, 10), ("other", &other_path, 500)] {
+            worker
+                .archive
+                .upsert_phone_sticker(hash, b"", used, 0.5)
+                .expect("stored");
+            worker.archive.set_sticker_path(hash, path).expect("path");
+        }
+        sent_sticker(
+            &worker,
+            "a@s.whatsapp.net",
+            "s1",
+            1_000,
+            Some(ours_path.clone()),
+        );
+        worker.emit_stickers();
+        let recent = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Stickers { recent, .. } => Some(recent),
+                _ => None,
+            })
+            .expect("stickers");
+        assert_eq!(recent, [ours_path, other_path]);
+    }
+
+    /// An audio sticker removed from Recent while it was known by its file
+    /// stays removed now that it is known by its picture, until it is used
+    /// again.
+    #[tokio::test]
+    async fn a_wrapped_sticker_removed_by_its_file_stays_removed() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let path = root.path().join("loud.webp");
+        std::fs::write(&path, b"webp").unwrap();
+        let send = |worker: &Worker, id: &str, at: i64| {
+            sent_sticker(worker, "a@s.whatsapp.net", id, at, Some(path.clone()));
+            let raw = worker.archive.raw("a@s.whatsapp.net", id).unwrap().unwrap();
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(wa::Message::decode_from_slice(&raw).unwrap());
+            let mut wrapped = wa::Message::default();
+            wrapped.audio_sticker_message = MessageField::some(wrapper);
+            let row = worker
+                .archive
+                .message("a@s.whatsapp.net", id)
+                .unwrap()
+                .unwrap();
+            worker
+                .archive
+                .insert_message(&row, Some(&wrapped.encode_to_vec()))
+                .unwrap();
+        };
+        let recent = |worker: &mut Worker| {
+            worker.emit_stickers();
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Stickers { recent, .. } => Some(recent),
+                    _ => None,
+                })
+                .last()
+                .expect("stickers")
+        };
+        send(&worker, "s1", 100);
+        assert_eq!(recent(&mut worker), std::slice::from_ref(&path));
+        worker
+            .archive
+            .remove_recent_sticker(&path.display().to_string(), 200)
+            .unwrap();
+        assert!(recent(&mut worker).is_empty());
+        send(&worker, "s2", 300);
+        assert_eq!(recent(&mut worker), std::slice::from_ref(&path));
+    }
+
+    /// Opening the picker once started every missing chat sticker at once,
+    /// and the burst tripped the server's rate limit (#405).
+    #[tokio::test]
+    async fn the_picker_downloads_chat_stickers_a_few_at_a_time() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        for (index, id) in ["s1", "s2", "s3", "s4", "s5"].iter().enumerate() {
+            sent_sticker_without_file(&worker, "a@s.whatsapp.net", id, index as i64);
+        }
+        worker.fetch_missing_stickers();
+        assert_eq!(
+            worker.sticker_downloads.len(),
+            super::super::sticker_pace::IN_FLIGHT
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_chat_sticker_pauses_every_sticker_download() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        for (index, id) in ["s1", "s2", "s3"].iter().enumerate() {
+            sent_sticker_without_file(&worker, &chat, id, index as i64);
+        }
+        worker.sticker_downloads = [(chat.clone(), "s3".to_owned())].into();
+        worker
+            .handle_command(Command::Downloaded {
+                card: None,
+                chat: chat.clone(),
+                id: "s3".into(),
+                result: Err(
+                    "received a server error response: code=429, text='rate-overlimit'".into(),
+                ),
+            })
+            .await;
+        assert!(!worker.sticker_pace.open(Instant::now()));
+        assert!(
+            worker.sticker_downloads.is_empty(),
+            "none start while paused"
+        );
+        assert!(
+            worker.sticker_download_failed.is_empty(),
+            "a rate-limited sticker is asked for again later"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_chat_sticker_is_not_asked_again_and_the_next_takes_its_place() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        // The newest comes first, so a retry would pick it again.
+        for (at, id) in [(30, "s1"), (20, "s2"), (10, "s3")] {
+            sent_sticker_without_file(&worker, &chat, id, at);
+        }
+        worker.sticker_downloads = [(chat.clone(), "s1".to_owned())].into();
+        worker
+            .handle_command(Command::Downloaded {
+                card: None,
+                chat: chat.clone(),
+                id: "s1".into(),
+                result: Err("Download failed with status: 403".into()),
+            })
+            .await;
+        assert!(
+            worker
+                .sticker_download_failed
+                .contains(&(chat.clone(), "s1".to_owned()))
+        );
+        let started: HashSet<_> = worker
+            .sticker_downloads
+            .iter()
+            .map(|(_, id)| id.as_str())
+            .collect();
+        assert_eq!(started, HashSet::from(["s2", "s3"]));
+    }
+
+    #[tokio::test]
+    async fn picker_downloads_resume_once_the_rate_limit_pause_is_over() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        for (at, id) in [(30, "s1"), (20, "s2"), (10, "s3")] {
+            sent_sticker_without_file(&worker, &chat, id, at);
+        }
+        worker.sticker_downloads = [(chat.clone(), "s1".to_owned())].into();
+        worker
+            .handle_command(Command::Downloaded {
+                card: None,
+                chat: chat.clone(),
+                id: "s1".into(),
+                result: Err(
+                    "received a server error response: code=429, text='rate-overlimit'".into(),
+                ),
+            })
+            .await;
+        assert!(worker.sticker_resume, "the rest waits for the pause");
+        worker.resume_sticker_fetches();
+        assert!(
+            worker.sticker_downloads.is_empty(),
+            "nothing starts while paused"
+        );
+        // The pause is over.
+        worker.sticker_pace = Default::default();
+        worker.resume_sticker_fetches();
+        assert!(!worker.sticker_resume);
+        assert_eq!(
+            worker.sticker_downloads.len(),
+            super::super::sticker_pace::IN_FLIGHT
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_chat_stickers_do_not_hide_the_ones_after_them() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        let failed = super::super::STICKER_FETCH_LIMIT;
+        // The newest ones all failed earlier this session.
+        for index in 0..failed + 3 {
+            let id = format!("s{index}");
+            sent_sticker_without_file(&worker, &chat, &id, 1000 - index as i64);
+            if index < failed {
+                worker.sticker_download_failed.insert((chat.clone(), id));
+            }
+        }
+        worker.fetch_missing_stickers();
+        assert_eq!(
+            worker.sticker_downloads.len(),
+            super::super::sticker_pace::IN_FLIGHT
+        );
+        assert!(
+            worker
+                .sticker_downloads
+                .iter()
+                .all(|key| !worker.sticker_download_failed.contains(key))
+        );
+    }
+
+    /// Recent and chat stickers share one limit: the picker never has more
+    /// than `IN_FLIGHT` downloads going between the two.
+    #[tokio::test]
+    async fn recent_and_chat_stickers_share_one_limit() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        for (index, hash) in ["r1", "r2", "r3"].iter().enumerate() {
+            let mut raw = wa::StickerMetadata::default();
+            raw.direct_path = Some(format!("/v/t62.15575-24/{hash}.enc"));
+            raw.media_key = Some(vec![1; 32]);
+            raw.file_enc_sha256 = Some(vec![2; 32]);
+            raw.file_sha256 = Some(vec![3; 32]);
+            raw.file_length = Some(100);
+            raw.mimetype = Some("image/webp".into());
+            let raw = raw.encode_to_vec();
+            worker
+                .archive
+                .upsert_phone_sticker(hash, &raw, index as i64, 0.5)
+                .expect("stored");
+        }
+        for (index, id) in ["s1", "s2", "s3"].iter().enumerate() {
+            sent_sticker_without_file(&worker, "a@s.whatsapp.net", id, index as i64);
+        }
+        worker.fetch_missing_stickers();
+        assert_eq!(
+            worker.sticker_fetches.len() + worker.sticker_downloads.len(),
+            super::super::sticker_pace::IN_FLIGHT
+        );
+    }
+
+    /// A click on a sticker the picker is already fetching is not lost: if
+    /// the picker's download fails, the sticker downloads again as the
+    /// click, which may ask the phone to re-upload it.
+    #[tokio::test]
+    async fn a_click_during_a_picker_download_retries_it_with_a_re_upload() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        sent_sticker_without_file(&worker, &chat, "s1", 1);
+        worker.fetch_missing_stickers();
+        let key = (chat.clone(), "s1".to_owned());
+        assert!(worker.sticker_downloads.contains(&key));
+        worker
+            .handle_command(Command::Download {
+                manual: true,
+                card: None,
+                chat: chat.clone(),
+                message: "s1".into(),
+            })
+            .await;
+        worker
+            .handle_command(Command::Downloaded {
+                card: None,
+                chat: chat.clone(),
+                id: "s1".into(),
+                result: Err("Download failed with status: 403".into()),
+            })
+            .await;
+        assert!(
+            worker
+                .downloads
+                .contains(&(chat.clone(), "s1".to_owned(), None)),
+            "it downloads again"
+        );
+        assert!(
+            !worker.sticker_downloads.contains(&key),
+            "as the click, so it may ask for a re-upload"
+        );
+        assert!(!worker.sticker_download_failed.contains(&key));
+    }
+
+    /// A clicked sticker that arrives on its second try refreshes the
+    /// picker's shelves, as a picker download would.
+    #[tokio::test]
+    async fn a_clicked_retry_that_arrives_refreshes_the_shelves() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        sent_sticker_without_file(&worker, &chat, "s1", 1);
+        worker.fetch_missing_stickers();
+        worker
+            .handle_command(Command::Download {
+                manual: true,
+                card: None,
+                chat: chat.clone(),
+                message: "s1".into(),
+            })
+            .await;
+        worker
+            .handle_command(Command::Downloaded {
+                card: None,
+                chat: chat.clone(),
+                id: "s1".into(),
+                result: Err("Download failed with status: 403".into()),
+            })
+            .await;
+        let listed = |events: &std::sync::mpsc::Receiver<Event>| {
+            events
+                .try_iter()
+                .filter(|event| matches!(event, Event::Stickers { .. }))
+                .count()
+        };
+        listed(&events);
+        let file = root.path().join("s1.webp");
+        std::fs::write(&file, b"webp").unwrap();
+        worker
+            .handle_command(Command::Downloaded {
+                card: None,
+                chat: chat.clone(),
+                id: "s1".into(),
+                result: Ok(file),
+            })
+            .await;
+        assert_eq!(listed(&events), 1);
+    }
+
+    /// The paced backlog takes a while to come in, so the shelves refresh
+    /// every few arrivals instead of only once it is all in, and once more
+    /// when the last one lands.
+    #[tokio::test]
+    async fn the_shelves_refresh_every_few_picker_arrivals() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        for index in 0..10 {
+            sent_sticker_without_file(&worker, &chat, &format!("s{index}"), index);
+        }
+        worker.fetch_missing_stickers();
+        let mut refreshed = Vec::new();
+        let mut arrivals = 0;
+        while let Some((chat, id)) = worker.sticker_downloads.iter().next().cloned() {
+            let file = root.path().join(format!("{id}.webp"));
+            std::fs::write(&file, b"webp").unwrap();
+            events.try_iter().for_each(drop);
+            worker
+                .handle_command(Command::Downloaded {
+                    card: None,
+                    chat,
+                    id,
+                    result: Ok(file),
+                })
+                .await;
+            arrivals += 1;
+            if events
+                .try_iter()
+                .any(|event| matches!(event, Event::Stickers { .. }))
+            {
+                refreshed.push(arrivals);
+            }
+        }
+        assert_eq!(arrivals, 10);
+        assert_eq!(
+            refreshed,
+            vec![SHELF_REFRESH_EVERY, 2 * SHELF_REFRESH_EVERY, 10],
+            "every {SHELF_REFRESH_EVERY} arrivals, and when the last lands"
+        );
+    }
+
+    #[tokio::test]
+    async fn logging_out_forgets_the_chat_stickers_that_failed() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        worker
+            .sticker_download_failed
+            .insert(("a@s.whatsapp.net".to_owned(), "s1".to_owned()));
+        worker.on_logged_out().await;
+        assert!(worker.sticker_download_failed.is_empty());
+    }
+
     /// Archives a sticker someone sent in `chat`, with its file on disk.
     fn receive_sticker(
         worker: &Worker,
@@ -1300,17 +1815,21 @@ mod tests {
                 size: bytes.len() as u64,
                 width: Some(512),
                 height: Some(512),
+                album: None,
                 path: Some(path.clone()),
                 state: MediaState::Idle,
             },
             animated: false,
+            audio: None,
         };
-        let raw = wa::Message {
-            sticker_message: MessageField::some(wa::message::StickerMessage {
-                file_sha256: Some(Sha256::digest(bytes).to_vec()),
-                ..Default::default()
-            }),
-            ..Default::default()
+        let raw = {
+            let mut proto = wa::Message::default();
+            proto.sticker_message = MessageField::some({
+                let mut proto = wa::message::StickerMessage::default();
+                proto.file_sha256 = Some(Sha256::digest(bytes).to_vec());
+                proto
+            });
+            proto
         }
         .encode_to_vec();
         worker
@@ -1561,5 +2080,27 @@ mod tests {
             redacted("HTTP 410 for https://mmg.whatsapp.net/v/t62/x?oh=1"),
             "HTTP 410 for <link>"
         );
+    }
+
+    /// An audio sticker wraps its picture; each copy sent is named after the
+    /// picture's hash, so Recent lists it once.
+    #[test]
+    fn an_audio_sticker_is_known_by_its_picture() {
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.file_sha256 = Some(vec![0xab; 32]);
+        let mut nested = wa::Message::default();
+        nested.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(nested);
+        let mut message = wa::Message::default();
+        message.audio_sticker_message = MessageField::some(wrapper);
+        let raw = Some(message.encode_to_vec());
+        let copies = ["one.webp", "two.webp"].map(|path| crate::archive::ArchivedSticker {
+            last_used: 0,
+            path: PathBuf::from(path),
+            raw: raw.clone(),
+        });
+        assert_eq!(archived_hash(&copies[0]), "ab".repeat(32));
+        assert_eq!(archived_hash(&copies[0]), archived_hash(&copies[1]));
     }
 }

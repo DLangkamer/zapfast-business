@@ -320,7 +320,7 @@ fn render_agenda_day_view(
             let hour_events: Vec<&AgendaEventItem> =
                 events.iter().filter(|e| e.hour == hour).collect();
             let slot_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(slot_w, slot_h));
-            let slot_id = ui.id().with(("day_slot", date.to_string(), hour));
+            let slot_id = ui.scope_id().with(("day_slot", date.to_string(), hour));
             let slot_resp = ui.interact(slot_rect, slot_id, egui::Sense::click());
 
             let is_hovered = slot_resp.hovered();
@@ -510,7 +510,7 @@ fn render_agenda_week_view(
     let week_events: Vec<Vec<AgendaEventItem>> =
         week_days.iter().map(|d| get_day_events(app, *d)).collect();
 
-    let drag_id = ui.id().with("crm-agenda-event-drag");
+    let drag_id = ui.scope_id().with("crm-agenda-event-drag");
     let mut dragged_id = ui.ctx().data(|d| d.get_temp::<String>(drag_id));
     let mouse_released = ui.input(|i| i.pointer.any_released());
 
@@ -585,7 +585,7 @@ fn render_agenda_week_view(
                             .filter(|e| e.hour == hour)
                             .collect();
 
-                        let cell_id = ui.id().with(("week_cell", date.to_string(), hour));
+                        let cell_id = ui.scope_id().with(("week_cell", date.to_string(), hour));
                         let cell_resp = ui.interact(cell_rect, cell_id, egui::Sense::click());
 
                         let is_hovered = cell_resp.hovered();
@@ -889,7 +889,7 @@ fn render_agenda_month_view(
                         let day_events = get_day_events(app, date);
                         let mut event_clicked = false;
 
-                        let cell_id = ui.id().with(("month_cell", date.to_string()));
+                        let cell_id = ui.scope_id().with(("month_cell", date.to_string()));
                         let cell_rect =
                             egui::Rect::from_min_size(ui.cursor().min, vec2(col_w, cell_h));
                         let cell_resp = ui.interact(cell_rect, cell_id, egui::Sense::click());
@@ -1044,10 +1044,10 @@ pub fn show_agenda_workspace(app: &mut App, ui: &mut egui::Ui) {
     let today = crate::util::today();
     let account_id = app.id.as_str().to_owned();
 
-    let view_mode_id = ui.id().with(("crm-agenda-view-mode", &account_id));
-    let anchor_date_id = ui.id().with(("crm-agenda-anchor-date", &account_id));
-    let draft_id = ui.id().with(("crm-agenda-draft", &account_id));
-    let modal_id = ui.id().with(("crm-agenda-modal-open", &account_id));
+    let view_mode_id = ui.scope_id().with(("crm-agenda-view-mode", &account_id));
+    let anchor_date_id = ui.scope_id().with(("crm-agenda-anchor-date", &account_id));
+    let draft_id = ui.scope_id().with(("crm-agenda-draft", &account_id));
+    let modal_id = ui.scope_id().with(("crm-agenda-modal-open", &account_id));
 
     let mut view_mode = ui.data_mut(|d| {
         d.get_temp::<AgendaViewMode>(view_mode_id)
@@ -1381,7 +1381,7 @@ pub fn show_agenda_workspace(app: &mut App, ui: &mut egui::Ui) {
             "Nova Tarefa"
         };
         egui::Window::new(title)
-            .id(ui.id().with("crm-agenda-floating-modal"))
+            .id(ui.scope_id().with("crm-agenda-floating-modal"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
@@ -1438,11 +1438,11 @@ pub fn show_calls_workspace(app: &mut App, ui: &mut egui::Ui) {
     let cp = CrmPalette::from_app(&app.palette);
     let now = crate::util::now();
     let account_id = app.id.as_str().to_owned();
-    let period_id = ui.id().with(("crm-call-period", &account_id));
-    let form_id = ui.id().with(("crm-call-form", &account_id));
-    let draft_id = ui.id().with(("crm-call-draft", &account_id));
-    let search_id = ui.id().with(("crm-call-search", &account_id));
-    let status_filter_id = ui.id().with(("crm-call-status-filter", &account_id));
+    let period_id = ui.scope_id().with(("crm-call-period", &account_id));
+    let form_id = ui.scope_id().with(("crm-call-form", &account_id));
+    let draft_id = ui.scope_id().with(("crm-call-draft", &account_id));
+    let search_id = ui.scope_id().with(("crm-call-search", &account_id));
+    let status_filter_id = ui.scope_id().with(("crm-call-status-filter", &account_id));
 
     let mut period = ui.data_mut(|d| d.get_temp::<i64>(period_id).unwrap_or(90));
     let mut show_form = ui.data_mut(|d| d.get_temp::<bool>(form_id).unwrap_or(false));
@@ -1526,89 +1526,52 @@ pub fn show_calls_workspace(app: &mut App, ui: &mut egui::Ui) {
     let spacing = 8.0;
     let metric_w = ((avail_w - (cols as f32 - 1.0) * spacing) / cols as f32).max(120.0);
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        call_metric(
-            ui,
-            &cp,
-            Icon::Phone,
-            "Total",
-            total.to_string(),
-            cp.text,
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
+    // Frames do not wrap inside a wrapped row, so the rows are cut here.
+    let metrics = [
+        (Icon::Phone, "Total", total.to_string(), cp.text),
+        (
             Icon::Calendar,
             "Agendadas",
             scheduled.to_string(),
             Color32::from_rgb(0x60, 0xa5, 0xfa),
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
+        ),
+        (
             Icon::CircleCheck,
             "Realizadas",
             held.to_string(),
             Color32::from_rgb(0x34, 0xd3, 0x99),
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
+        ),
+        (
             Icon::CircleAlert,
             "No-show",
             no_show.to_string(),
             cp.warning,
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
-            Icon::Ban,
-            "Canceladas",
-            cancelled.to_string(),
-            cp.danger,
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
-            Icon::CircleAlert,
-            "Perdidas",
-            lost.to_string(),
-            cp.danger,
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
+        ),
+        (Icon::Ban, "Canceladas", cancelled.to_string(), cp.danger),
+        (Icon::CircleAlert, "Perdidas", lost.to_string(), cp.danger),
+        (
             Icon::CheckCheck,
             "Fechamentos",
             closings.to_string(),
             cp.accent,
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
+        ),
+        (
             Icon::Tag,
             "Conversão",
             format!("{conversion:.1}%"),
             cp.accent,
-            metric_w,
-        );
-        call_metric(
-            ui,
-            &cp,
-            Icon::ListChecks,
-            "Receita",
-            format_brl(revenue),
-            cp.accent,
-            metric_w,
-        );
+        ),
+        (Icon::ListChecks, "Receita", format_brl(revenue), cp.accent),
+    ];
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for row in metrics.chunks(cols) {
+            ui.horizontal(|ui| {
+                for (icon, label, value, color) in row {
+                    call_metric(ui, &cp, *icon, label, value.clone(), *color, metric_w);
+                }
+            });
+        }
     });
 
     ui.add_space(14.0);
@@ -2027,7 +1990,7 @@ pub fn show_calls_workspace(app: &mut App, ui: &mut egui::Ui) {
             "Nova Call de Venda"
         };
         egui::Window::new(title)
-            .id(ui.id().with("crm-call-floating-modal"))
+            .id(ui.scope_id().with("crm-call-floating-modal"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(true)
@@ -2316,7 +2279,7 @@ fn render_call_card(
                                 ui.ctx().request_repaint();
                             }
 
-                            let delete_id = egui::Id::new(("call-delete-confirm", &call.id));
+                            let delete_id = egui::Id::unique(("call-delete-confirm", &call.id));
                             let is_confirming =
                                 ui.data_mut(|d| d.get_temp::<bool>(delete_id).unwrap_or(false));
                             if is_confirming {
@@ -2471,7 +2434,7 @@ fn render_call_card(
                                 ui.ctx().request_repaint();
                             }
 
-                            let delete_id = egui::Id::new(("call-delete-confirm", &call.id));
+                            let delete_id = egui::Id::unique(("call-delete-confirm", &call.id));
                             let is_confirming =
                                 ui.data_mut(|d| d.get_temp::<bool>(delete_id).unwrap_or(false));
                             if is_confirming {
@@ -2604,8 +2567,8 @@ fn render_call_card(
 }
 
 fn render_call_outcome_bar(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, call: &CrmTask) {
-    let win_id = egui::Id::new(("call-win-prompt", &call.id));
-    let lost_id = egui::Id::new(("call-lost-prompt", &call.id));
+    let win_id = egui::Id::unique(("call-win-prompt", &call.id));
+    let lost_id = egui::Id::unique(("call-lost-prompt", &call.id));
     let mut show_win = ui.data_mut(|d| d.get_temp::<bool>(win_id).unwrap_or(false));
     let mut show_lost = ui.data_mut(|d| d.get_temp::<bool>(lost_id).unwrap_or(false));
 
@@ -2724,7 +2687,7 @@ fn render_call_outcome_bar(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, ca
     });
 
     if show_win {
-        let val_id = egui::Id::new(("call-win-val", &call.id));
+        let val_id = egui::Id::unique(("call-win-val", &call.id));
         let default_val = if call.revenue_cents > 0 {
             format_revenue_input(call.revenue_cents)
         } else if let Some(chat_id) = &call.chat_id {
@@ -2876,7 +2839,7 @@ fn render_call_outcome_bar(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette, ca
     }
 
     if show_lost {
-        let reason_id = egui::Id::new(("call-lost-reason", &call.id));
+        let reason_id = egui::Id::unique(("call-lost-reason", &call.id));
         let mut reason_str = ui.data_mut(|d| d.get_temp::<String>(reason_id).unwrap_or_default());
 
         ui.add_space(4.0);
@@ -2974,7 +2937,7 @@ fn render_call_modal(
     now: i64,
     show_form: &mut bool,
 ) {
-    let err_id = ui.id().with("crm-call-modal-err");
+    let err_id = ui.scope_id().with("crm-call-modal-err");
     let show_err = ui.data_mut(|d| d.get_temp::<bool>(err_id).unwrap_or(false));
 
     ui.vertical(|ui| {
@@ -3148,7 +3111,7 @@ fn render_call_modal(
                         );
                         ui.add_space(2.0);
 
-                        let search_id = ui.id().with("modal-call-client-search");
+                        let search_id = ui.scope_id().with("modal-call-client-search");
                         let mut client_search =
                             ui.data_mut(|d| d.get_temp::<String>(search_id).unwrap_or_default());
 
@@ -3295,7 +3258,7 @@ fn render_call_modal(
                         .color(cp.secondary),
                 );
                 ui.add_space(2.0);
-                let cal_open_id = ui.id().with("modal-call-cal-open");
+                let cal_open_id = ui.scope_id().with("modal-call-cal-open");
                 let mut cal_open =
                     ui.data_mut(|d| d.get_temp::<bool>(cal_open_id).unwrap_or(false));
                 let date_str = format!(
@@ -3454,7 +3417,7 @@ fn render_call_modal(
             }
 
             if let Some(call_id) = draft.id.clone() {
-                let confirm_delete_id = ui.id().with(("confirm-del-modal-call", &call_id));
+                let confirm_delete_id = ui.scope_id().with(("confirm-del-modal-call", &call_id));
                 let confirming =
                     ui.data_mut(|d| d.get_temp::<bool>(confirm_delete_id).unwrap_or(false));
                 if confirming {
@@ -3684,8 +3647,8 @@ fn show_inner(app: &mut App, ui: &mut egui::Ui, modal: bool, forced: Option<Task
     let p = app.palette;
     let now = crate::util::now();
     let account_id = app.id.as_str().to_owned();
-    let draft_id = ui.id().with(("crm-task-draft", &account_id));
-    let view_id = ui.id().with(("crm-task-view", &account_id));
+    let draft_id = ui.scope_id().with(("crm-task-draft", &account_id));
+    let view_id = ui.scope_id().with(("crm-task-view", &account_id));
     let mut view = ui.data_mut(|d| d.get_temp::<TaskView>(view_id).unwrap_or_default());
     if let Some(forced) = forced {
         view = forced;
@@ -3731,7 +3694,7 @@ fn show_inner(app: &mut App, ui: &mut egui::Ui, modal: bool, forced: Option<Task
         summary(ui, &p, "Concluídas", done, false);
         summary(ui, &p, "Follow-ups", followups.len(), false);
     });
-    let undo_id = egui::Id::new(("crm-task-undo", &account_id));
+    let undo_id = egui::Id::unique(("crm-task-undo", &account_id));
     if let Some(task) = ui.data_mut(|d| d.get_temp::<CrmTask>(undo_id)) {
         Frame::new()
             .fill(p.accent.gamma_multiply(0.12))
@@ -3776,12 +3739,12 @@ pub fn show_task_board(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
     let now = crate::util::now();
     let account_id = app.id.as_str().to_owned();
 
-    let search_id = ui.id().with(("crm-task-search", &account_id));
-    let project_filter_id = ui.id().with(("crm-task-proj-filter", &account_id));
-    let priority_filter_id = ui.id().with(("crm-task-prio-filter", &account_id));
-    let form_open_id = ui.id().with(("crm-task-form-open", &account_id));
-    let draft_id = ui.id().with(("crm-task-draft", &account_id));
-    let drag_id = egui::Id::new(("crm-task-drag-id", &account_id));
+    let search_id = ui.scope_id().with(("crm-task-search", &account_id));
+    let project_filter_id = ui.scope_id().with(("crm-task-proj-filter", &account_id));
+    let priority_filter_id = ui.scope_id().with(("crm-task-prio-filter", &account_id));
+    let form_open_id = ui.scope_id().with(("crm-task-form-open", &account_id));
+    let draft_id = ui.scope_id().with(("crm-task-draft", &account_id));
+    let drag_id = egui::Id::unique(("crm-task-drag-id", &account_id));
 
     let mut search = ui.data_mut(|d| d.get_temp::<String>(search_id).unwrap_or_default());
     let mut project_filter =
@@ -3794,7 +3757,7 @@ pub fn show_task_board(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
     let mut draft = ui.data_mut(|d| d.get_temp::<TaskDraft>(draft_id).unwrap_or_default());
     let mut dragged_id = ui.ctx().data(|d| d.get_temp::<String>(drag_id));
 
-    let view_mode_id = ui.id().with(("task-board-view-mode", &account_id));
+    let view_mode_id = ui.scope_id().with(("task-board-view-mode", &account_id));
     let mut view_mode = ui.data_mut(|d| {
         d.get_temp::<String>(view_mode_id)
             .unwrap_or_else(|| "kanban".into())
@@ -4016,7 +3979,7 @@ pub fn show_task_board(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
             "Nova Tarefa"
         };
         egui::Window::new(title)
-            .id(ui.id().with("crm-task-floating-modal"))
+            .id(ui.scope_id().with("crm-task-floating-modal"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
@@ -4232,7 +4195,7 @@ pub fn show_task_board(app: &mut App, ui: &mut egui::Ui, cp: &CrmPalette) {
         if let Some(ref tid) = dragged_id {
             if let Some(task) = app.crm_tasks.iter().find(|t| &t.id == tid) {
                 if let Some(pos) = pointer_pos {
-                    egui::Area::new(ui.id().with("crm_task_ghost_preview"))
+                    egui::Area::new(ui.scope_id().with("crm_task_ghost_preview"))
                         .fixed_pos(pos + vec2(12.0, 12.0))
                         .order(egui::Order::Tooltip)
                         .interactable(false)
@@ -4375,7 +4338,8 @@ fn show_task_list(
                         };
 
                         let mut render_actions = |ui: &mut egui::Ui| {
-                            let delete_id = egui::Id::new(("task-list-delete-confirm", &task.id));
+                            let delete_id =
+                                egui::Id::unique(("task-list-delete-confirm", &task.id));
                             let mut is_confirming =
                                 ui.data_mut(|d| d.get_temp::<bool>(delete_id).unwrap_or(false));
                             if is_confirming {
@@ -4907,7 +4871,7 @@ fn render_kanban_card(
                         *show_form = true;
                     }
 
-                    let delete_id = egui::Id::new(("task-delete-confirm", &task.id));
+                    let delete_id = egui::Id::unique(("task-delete-confirm", &task.id));
                     let is_confirming =
                         ui.data_mut(|d| d.get_temp::<bool>(delete_id).unwrap_or(false));
                     if is_confirming {
@@ -4969,7 +4933,7 @@ fn render_task_form_modal(
     now: i64,
     show_form: &mut bool,
 ) {
-    let err_id = ui.id().with("crm-task-modal-err");
+    let err_id = ui.scope_id().with("crm-task-modal-err");
     let show_err = ui.data_mut(|d| d.get_temp::<bool>(err_id).unwrap_or(false));
 
     ui.vertical(|ui| {
@@ -5060,7 +5024,7 @@ fn render_task_form_modal(
                 );
                 ui.add_space(2.0);
 
-                let search_id = ui.id().with("modal-task-client-search");
+                let search_id = ui.scope_id().with("modal-task-client-search");
                 let mut client_search =
                     ui.data_mut(|d| d.get_temp::<String>(search_id).unwrap_or_default());
 
@@ -5191,7 +5155,7 @@ fn render_task_form_modal(
                 .color(cp.secondary),
         );
         ui.add_space(2.0);
-        let cal_open_id = ui.id().with("modal-task-cal-open");
+        let cal_open_id = ui.scope_id().with("modal-task-cal-open");
         let mut cal_open = ui.data_mut(|d| d.get_temp::<bool>(cal_open_id).unwrap_or(false));
         ui.horizontal(|ui| {
             ui.checkbox(&mut draft.has_due, "Definir prazo");
@@ -5434,7 +5398,7 @@ fn show_day(app: &mut App, ui: &mut egui::Ui, date: Date, now: i64, draft: &mut 
         let account_id = app.id.as_str().to_owned();
         ui.data_mut(|d| {
             d.insert_temp(
-                ui.id().with(("crm-task-view", &account_id)),
+                ui.scope_id().with(("crm-task-view", &account_id)),
                 TaskView::Tasks,
             )
         });
@@ -5444,8 +5408,8 @@ fn show_day(app: &mut App, ui: &mut egui::Ui, date: Date, now: i64, draft: &mut 
 fn show_calendar(app: &mut App, ui: &mut egui::Ui, now: i64, draft: &mut TaskDraft) {
     let cp = CrmPalette::from_app(&app.palette);
     let account_id = app.id.as_str().to_owned();
-    let month_id = ui.id().with(("crm-agenda-month", &account_id));
-    let selected_id = ui.id().with(("crm-agenda-selected", &account_id));
+    let month_id = ui.scope_id().with(("crm-agenda-month", &account_id));
+    let selected_id = ui.scope_id().with(("crm-agenda-selected", &account_id));
     let mut month = ui
         .data_mut(|d| d.get_temp::<Date>(month_id))
         .unwrap_or_else(|| crate::util::today().first_of_month());
@@ -5689,7 +5653,7 @@ fn task_row(app: &mut App, ui: &mut egui::Ui, task: &CrmTask, now: i64, draft: &
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(14.0);
                     let confirm_id =
-                        egui::Id::new(("crm-task-delete-confirm", app.id.as_str(), &task.id));
+                        egui::Id::unique(("crm-task-delete-confirm", app.id.as_str(), &task.id));
                     let confirming =
                         ui.data_mut(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
                     if confirming {
@@ -5711,7 +5675,7 @@ fn task_row(app: &mut App, ui: &mut egui::Ui, task: &CrmTask, now: i64, draft: &
                         .corner_radius(CornerRadius::same(6));
                         if ui.add(ok_btn).clicked() {
                             app.actions.push(Action::DeleteCrmTask(task.id.clone()));
-                            let undo_id = egui::Id::new(("crm-task-undo", app.id.as_str()));
+                            let undo_id = egui::Id::unique(("crm-task-undo", app.id.as_str()));
                             ui.data_mut(|d| {
                                 d.insert_temp(undo_id, task.clone());
                                 d.insert_temp(confirm_id, false);

@@ -85,7 +85,8 @@ pub fn send_conversion(
         "ctwa_clid": clid,
     });
     if let Some(waba) = waba_id.filter(|w| !w.trim().is_empty()) {
-        user_data["whatsapp_business_account_id"] = serde_json::Value::String(waba.trim().to_string());
+        user_data["whatsapp_business_account_id"] =
+            serde_json::Value::String(waba.trim().to_string());
     }
 
     // Build custom_data
@@ -189,7 +190,8 @@ pub fn test_connection(
         "ctwa_clid": "TEST_CTWA_CLID_VALIDATION",
     });
     if let Some(waba) = waba_id.filter(|w| !w.trim().is_empty()) {
-        user_data["whatsapp_business_account_id"] = serde_json::Value::String(waba.trim().to_string());
+        user_data["whatsapp_business_account_id"] =
+            serde_json::Value::String(waba.trim().to_string());
     }
 
     let event_obj = serde_json::json!({
@@ -240,7 +242,9 @@ pub fn test_connection(
                     fbtrace_id: fbtrace_id.clone(),
                     message: format!(
                         "Conexão com Meta validada! HTTP {} ({} evento recebido, trace: {})",
-                        status, events_received, fbtrace_id.as_deref().unwrap_or("n/a")
+                        status,
+                        events_received,
+                        fbtrace_id.as_deref().unwrap_or("n/a")
                     ),
                     raw_response: body_str,
                 })

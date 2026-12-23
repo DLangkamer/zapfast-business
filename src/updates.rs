@@ -22,6 +22,7 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
 
 /// An updater using the same proxy-aware HTTP client as WhatsApp traffic.
 pub fn updater() -> anyhow::Result<Updater> {
+    crate::proxy::https_ready();
     let mut builder = reqwest::blocking::Client::builder();
     if let Some(proxy) = crate::proxy::reqwest_proxy() {
         builder = builder.proxy(proxy);

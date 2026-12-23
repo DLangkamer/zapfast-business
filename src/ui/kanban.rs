@@ -135,8 +135,8 @@ fn render_top_bar(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         (count, val)
     };
 
-    let add_deal_id = egui::Id::new(ADD_DEAL_OPEN_ID);
-    let add_stage_id = egui::Id::new(ADD_STAGE_OPEN_ID);
+    let add_deal_id = egui::Id::unique(ADD_DEAL_OPEN_ID);
+    let add_stage_id = egui::Id::unique(ADD_STAGE_OPEN_ID);
     let add_deal_open = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(add_deal_id))
@@ -505,8 +505,8 @@ fn render_search_bar(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 }
 
 fn render_popovers(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
-    let add_deal_id = egui::Id::new(ADD_DEAL_OPEN_ID);
-    let add_stage_id = egui::Id::new(ADD_STAGE_OPEN_ID);
+    let add_deal_id = egui::Id::unique(ADD_DEAL_OPEN_ID);
+    let add_stage_id = egui::Id::unique(ADD_STAGE_OPEN_ID);
     let add_deal_open = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(add_deal_id))
@@ -551,18 +551,18 @@ fn render_popovers(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 
                     ui.add_space(8.0);
 
-                    let filter_contact_id = egui::Id::new(FILTER_CONTACT_ID);
+                    let filter_contact_id = egui::Id::unique(FILTER_CONTACT_ID);
                     let mut contact_filter = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(filter_contact_id))
                         .unwrap_or_default();
-                    let selected_chat_id = egui::Id::new(SELECTED_CHAT_ID);
+                    let selected_chat_id = egui::Id::unique(SELECTED_CHAT_ID);
                     let mut selected_chat = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(selected_chat_id))
                         .unwrap_or_default();
 
-                    let selected_col_id = egui::Id::new(SELECTED_COL_ID);
+                    let selected_col_id = egui::Id::unique(SELECTED_COL_ID);
                     let mut selected_col = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(selected_col_id))
@@ -573,13 +573,13 @@ fn render_popovers(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                                 .unwrap_or_else(|| "lead".to_owned())
                         });
 
-                    let val_id = egui::Id::new(VAL_INPUT_ID);
+                    let val_id = egui::Id::unique(VAL_INPUT_ID);
                     let mut val_str = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(val_id))
                         .unwrap_or_default();
 
-                    let tag_id = egui::Id::new(TAG_INPUT_ID);
+                    let tag_id = egui::Id::unique(TAG_INPUT_ID);
                     let mut tag_str = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(tag_id))
@@ -777,7 +777,7 @@ fn render_popovers(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                         palette.text,
                     );
 
-                    let name_id = egui::Id::new(STAGE_NAME_ID);
+                    let name_id = egui::Id::unique(STAGE_NAME_ID);
                     let mut name = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(name_id))
@@ -788,7 +788,7 @@ fn render_popovers(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                             .desired_width(220.0),
                     );
 
-                    let color_id = egui::Id::new(STAGE_COLOR_ID);
+                    let color_id = egui::Id::unique(STAGE_COLOR_ID);
                     let mut color_hex = ui
                         .ctx()
                         .data(|d| d.get_temp::<String>(color_id))
@@ -848,7 +848,7 @@ fn render_popovers(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     }
 
     // 3. Popover: Confirmar Exclusão de Etapa
-    let delete_stage_confirm_id = egui::Id::new(DELETE_STAGE_CONFIRM_ID);
+    let delete_stage_confirm_id = egui::Id::unique(DELETE_STAGE_CONFIRM_ID);
     let delete_col_id: Option<String> = ui
         .ctx()
         .data(|d| d.get_temp(delete_stage_confirm_id))
@@ -943,7 +943,7 @@ fn render_board(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 }
 
 fn render_add_column_card(_app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
-    let add_stage_id = egui::Id::new(ADD_STAGE_OPEN_ID);
+    let add_stage_id = egui::Id::unique(ADD_STAGE_OPEN_ID);
     let add_stage_open = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(add_stage_id))
@@ -1104,7 +1104,7 @@ fn render_column(
                         )
                         .clicked()
                         {
-                            let delete_stage_confirm_id = egui::Id::new(DELETE_STAGE_CONFIRM_ID);
+                            let delete_stage_confirm_id = egui::Id::unique(DELETE_STAGE_CONFIRM_ID);
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(delete_stage_confirm_id, Some(col.id.clone()));
                             });
@@ -1112,8 +1112,8 @@ fn render_column(
                     }
 
                     // Quick + button on column header
-                    let add_deal_id = egui::Id::new(ADD_DEAL_OPEN_ID);
-                    let selected_col_id = egui::Id::new(SELECTED_COL_ID);
+                    let add_deal_id = egui::Id::unique(ADD_DEAL_OPEN_ID);
+                    let selected_col_id = egui::Id::unique(SELECTED_COL_ID);
                     if theme::icon_button(
                         ui,
                         Icon::Plus,
@@ -1165,8 +1165,8 @@ fn render_column(
                             );
                             ui.add_space(8.0);
 
-                            let add_deal_id = egui::Id::new(ADD_DEAL_OPEN_ID);
-                            let selected_col_id = egui::Id::new(SELECTED_COL_ID);
+                            let add_deal_id = egui::Id::unique(ADD_DEAL_OPEN_ID);
+                            let selected_col_id = egui::Id::unique(SELECTED_COL_ID);
                             let btn = egui::Button::new("+ Adicionar contato")
                                 .min_size(vec2(ui.available_width() - 16.0, 32.0));
                             if ui.add(btn).clicked() {
@@ -1360,7 +1360,7 @@ fn render_deal_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette, deal: &
                 ui.add_space(4.0);
 
                 let delete_confirm_id =
-                    egui::Id::new(("kanban_delete_deal_confirm", &deal.chat_id));
+                    egui::Id::unique(("kanban_delete_deal_confirm", &deal.chat_id));
                 let is_deleting = ui
                     .ctx()
                     .data(|d| d.get_temp::<bool>(delete_confirm_id))

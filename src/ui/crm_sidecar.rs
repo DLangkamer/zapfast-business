@@ -1,11 +1,15 @@
 //! Client sidecar panel (Mini-CRM): encrypted internal notes, pipeline stage selector,
 //! deal value (R$), tags, and follow-up reminders attached to the active chat.
 
-use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2,
+};
 use jiff::civil::Date;
 
 use crate::app::App;
-use crate::model::{Action, Chat, Content, CrmDeal, CrmFollowup, CrmProject, CrmTask, Dialog, SidecarView};
+use crate::model::{
+    Action, Chat, Content, CrmDeal, CrmFollowup, CrmProject, CrmTask, Dialog, SidecarView,
+};
 use crate::theme::{self, Icon, Palette};
 
 pub const MIN_WIDTH: f32 = 240.0;
@@ -69,7 +73,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     let min = MIN_WIDTH.min(avail * 0.45);
     let max = (avail - 100.0).max(min).min(MAX_WIDTH);
     let wanted = app.settings.crm_sidecar_width.clamp(min, max);
-    let id = egui::Id::new("crm_sidecar_panel");
+    let id = egui::Id::unique("crm_sidecar_panel");
 
     let response = egui::Panel::right(id)
         .exact_size(wanted)
@@ -150,7 +154,7 @@ pub fn show_overlay(app: &mut App, ctx: &egui::Context, chat: &Chat) {
         .clamp(280.0, 380.0)
         .min(screen.width() - 20.0);
     let height = screen.height();
-    let id = egui::Id::new("crm_sidecar_overlay");
+    let id = egui::Id::unique("crm_sidecar_overlay");
 
     // Click outside scrim dismisses overlay
     let scrim_id = id.with("scrim");
@@ -189,7 +193,12 @@ pub fn show_overlay(app: &mut App, ctx: &egui::Context, chat: &Chat) {
 fn url_encode(input: &str) -> String {
     let mut encoded = String::new();
     for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.' || byte == b'~' {
+        if byte.is_ascii_alphanumeric()
+            || byte == b'-'
+            || byte == b'_'
+            || byte == b'.'
+            || byte == b'~'
+        {
             encoded.push(byte as char);
         } else if byte == b' ' {
             encoded.push('+');
@@ -282,7 +291,8 @@ fn render_contact_info_view(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
     let is_group = chat.is_group();
 
     if !is_group && !app.business_profiles.contains_key(&chat.id) && app.is_connected() {
-        app.actions.push(Action::FetchBusinessProfile(chat.id.clone()));
+        app.actions
+            .push(Action::FetchBusinessProfile(chat.id.clone()));
     }
 
     egui::ScrollArea::vertical()
@@ -313,7 +323,13 @@ fn render_contact_info_view(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
         });
 }
 
-fn render_identity_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette, chat: &Chat, title: &str) {
+fn render_identity_card(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    chat: &Chat,
+    title: &str,
+) {
     Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0, palette.outline))
@@ -324,7 +340,14 @@ fn render_identity_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette, cha
                 let photo_size = 72.0;
                 let picture = app.avatar_full(&chat.id).or_else(|| app.avatar(&chat.id));
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(photo_size), Sense::click());
-                super::widgets::paint_avatar(ui, palette, rect, title, &chat.id, picture.as_deref());
+                super::widgets::paint_avatar(
+                    ui,
+                    palette,
+                    rect,
+                    title,
+                    &chat.id,
+                    picture.as_deref(),
+                );
                 if resp.clicked() {
                     if let Some(path) = picture {
                         app.actions.push(Action::PreviewImage {
@@ -387,7 +410,11 @@ fn render_identity_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette, cha
                         String::new()
                     };
                     if !status_str.is_empty() {
-                        let color = if presence.online { palette.accent } else { palette.dim };
+                        let color = if presence.online {
+                            palette.accent
+                        } else {
+                            palette.dim
+                        };
                         ui.label(
                             egui::RichText::new(status_str)
                                 .font(theme::regular(12.0))
@@ -405,18 +432,40 @@ fn render_quick_actions(app: &mut App, ui: &mut egui::Ui, palette: &Palette, cha
         let btn_w = (ui.available_width() - 18.0) / 4.0;
 
         // 1. Search in conversation
-        if ui.add_sized([btn_w, 28.0], egui::Button::new(
-            egui::RichText::new("🔍 Buscar").font(theme::medium(11.0)).color(palette.text)
-        ).fill(palette.surface)).clicked() {
+        if ui
+            .add_sized(
+                [btn_w, 28.0],
+                egui::Button::new(
+                    egui::RichText::new("🔍 Buscar")
+                        .font(theme::medium(11.0))
+                        .color(palette.text),
+                )
+                .fill(palette.surface),
+            )
+            .clicked()
+        {
             app.actions.push(Action::OpenChatSearch);
         }
 
         // 2. Mute
         let is_muted = chat.muted(crate::util::now());
-        let mute_txt = if is_muted { "🔔 Ativar" } else { "🔕 Silenciar" };
-        if ui.add_sized([btn_w, 28.0], egui::Button::new(
-            egui::RichText::new(mute_txt).font(theme::medium(11.0)).color(palette.text)
-        ).fill(palette.surface)).clicked() {
+        let mute_txt = if is_muted {
+            "🔔 Ativar"
+        } else {
+            "🔕 Silenciar"
+        };
+        if ui
+            .add_sized(
+                [btn_w, 28.0],
+                egui::Button::new(
+                    egui::RichText::new(mute_txt)
+                        .font(theme::medium(11.0))
+                        .color(palette.text),
+                )
+                .fill(palette.surface),
+            )
+            .clicked()
+        {
             if is_muted {
                 app.actions.push(Action::SetMuted(chat.id.clone(), None));
             } else {
@@ -425,23 +474,48 @@ fn render_quick_actions(app: &mut App, ui: &mut egui::Ui, palette: &Palette, cha
         }
 
         // 3. Clear chat
-        if ui.add_sized([btn_w, 28.0], egui::Button::new(
-            egui::RichText::new("🧹 Limpar").font(theme::medium(11.0)).color(palette.text)
-        ).fill(palette.surface)).clicked() {
-            app.actions.push(Action::ShowDialog(Dialog::ConfirmClearChat(chat.id.clone())));
+        if ui
+            .add_sized(
+                [btn_w, 28.0],
+                egui::Button::new(
+                    egui::RichText::new("🧹 Limpar")
+                        .font(theme::medium(11.0))
+                        .color(palette.text),
+                )
+                .fill(palette.surface),
+            )
+            .clicked()
+        {
+            app.actions
+                .push(Action::ShowDialog(Dialog::ConfirmClearChat(
+                    chat.id.clone(),
+                )));
         }
 
         // 4. CRM switch
-        if ui.add_sized([btn_w, 28.0], egui::Button::new(
-            egui::RichText::new("💼 CRM").font(theme::medium(11.0)).color(palette.accent)
-        ).fill(palette.surface)).clicked() {
+        if ui
+            .add_sized(
+                [btn_w, 28.0],
+                egui::Button::new(
+                    egui::RichText::new("💼 CRM")
+                        .font(theme::medium(11.0))
+                        .color(palette.accent),
+                )
+                .fill(palette.surface),
+            )
+            .clicked()
+        {
             app.sidecar_view = SidecarView::Crm;
         }
     });
 }
 
 fn render_business_profile_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette, chat: &Chat) {
-    let biz_opt = app.business_profiles.get(&chat.id).and_then(|o| o.as_ref()).cloned();
+    let biz_opt = app
+        .business_profiles
+        .get(&chat.id)
+        .and_then(|o| o.as_ref())
+        .cloned();
     let Some(biz) = biz_opt else {
         return;
     };
@@ -487,14 +561,18 @@ fn render_business_profile_card(app: &mut App, ui: &mut egui::Ui, palette: &Pale
                 if let Some(phone) = chat.phone() {
                     ui.add_space(8.0);
                     let cat_url = format!("https://wa.me/c/{phone}");
-                    if ui.add_sized(
-                        [ui.available_width(), 30.0],
-                        egui::Button::new(
-                            egui::RichText::new("🛍️ Abrir Catálogo no WhatsApp")
-                                .font(theme::semibold(12.0))
-                                .color(palette.panel)
-                        ).fill(palette.accent)
-                    ).clicked() {
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 30.0],
+                            egui::Button::new(
+                                egui::RichText::new("🛍️ Abrir Catálogo no WhatsApp")
+                                    .font(theme::semibold(12.0))
+                                    .color(palette.panel),
+                            )
+                            .fill(palette.accent),
+                        )
+                        .clicked()
+                    {
                         app.actions.push(Action::OpenUrl(cat_url));
                     }
                 }
@@ -505,11 +583,14 @@ fn render_business_profile_card(app: &mut App, ui: &mut egui::Ui, palette: &Pale
                     for url in &biz.websites {
                         ui.horizontal(|ui| {
                             theme::icon(ui, Icon::ExternalLink, 13.0, palette.secondary);
-                            if ui.link(
-                                egui::RichText::new(url)
-                                    .font(theme::medium(11.5))
-                                    .color(palette.accent)
-                            ).clicked() {
+                            if ui
+                                .link(
+                                    egui::RichText::new(url)
+                                        .font(theme::medium(11.5))
+                                        .color(palette.accent),
+                                )
+                                .clicked()
+                            {
                                 app.actions.push(Action::OpenUrl(url.clone()));
                             }
                         });
@@ -531,12 +612,16 @@ fn render_business_profile_card(app: &mut App, ui: &mut egui::Ui, palette: &Pale
                             );
                         });
                         let encoded = url_encode(addr);
-                        let map_url = format!("https://www.google.com/maps/search/?api=1&query={encoded}");
-                        if ui.button(
-                            egui::RichText::new("🗺️ Abrir no Google Maps")
-                                .font(theme::medium(11.0))
-                                .color(palette.accent)
-                        ).clicked() {
+                        let map_url =
+                            format!("https://www.google.com/maps/search/?api=1&query={encoded}");
+                        if ui
+                            .button(
+                                egui::RichText::new("🗺️ Abrir no Google Maps")
+                                    .font(theme::medium(11.0))
+                                    .color(palette.accent),
+                            )
+                            .clicked()
+                        {
                             app.actions.push(Action::OpenUrl(map_url));
                         }
                     }
@@ -550,9 +635,16 @@ fn render_business_profile_card(app: &mut App, ui: &mut egui::Ui, palette: &Pale
                             ui.label(
                                 egui::RichText::new(format!("✉ {}", email))
                                     .font(theme::medium(11.5))
-                                    .color(palette.text)
+                                    .color(palette.text),
                             );
-                            let copy_email = theme::icon_button(ui, Icon::Copy, 12.0, palette.dim, palette.accent, "Copiar e-mail");
+                            let copy_email = theme::icon_button(
+                                ui,
+                                Icon::Copy,
+                                12.0,
+                                palette.dim,
+                                palette.accent,
+                                "Copiar e-mail",
+                            );
                             if copy_email.clicked() {
                                 app.actions.push(Action::CopyText(email.clone()));
                                 app.toast("E-mail copiado!");
@@ -613,19 +705,24 @@ fn render_group_details_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette
                                 "Editar descrição",
                             );
                             if pencil.clicked() {
-                                app.actions.push(Action::ShowDialog(Dialog::ChatInfo(chat.id.clone())));
+                                app.actions.push(Action::OpenInfo(chat.id.clone()));
                             }
                         });
                     }
                 });
 
                 ui.add_space(4.0);
-                let desc = chat.description.as_deref().unwrap_or("Nenhuma descrição definida.");
-                ui.label(
-                    egui::RichText::new(desc)
-                        .font(theme::regular(12.0))
-                        .color(if chat.description.is_some() { palette.text } else { palette.dim }),
-                );
+                let desc = chat
+                    .group_description
+                    .as_deref()
+                    .unwrap_or("Nenhuma descrição definida.");
+                ui.label(egui::RichText::new(desc).font(theme::regular(12.0)).color(
+                    if chat.group_description.is_some() {
+                        palette.text
+                    } else {
+                        palette.dim
+                    },
+                ));
 
                 ui.add_space(8.0);
                 ui.separator();
@@ -648,7 +745,7 @@ fn render_group_details_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette
                             .color(palette.text),
                     );
                     if copy_link.clicked() {
-                        app.actions.push(Action::ShowDialog(Dialog::ChatInfo(chat.id.clone())));
+                        app.actions.push(Action::OpenInfo(chat.id.clone()));
                     }
                 });
 
@@ -676,11 +773,20 @@ fn render_group_details_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for (member_id, name) in &members {
-                            let is_admin = chat.admin && member_id == app.me.as_deref().unwrap_or_default();
+                            let is_admin =
+                                chat.admin && member_id == app.me.as_deref().unwrap_or_default();
                             ui.horizontal(|ui| {
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
                                 let picture = app.avatar(member_id);
-                                super::widgets::paint_avatar(ui, palette, rect, name, member_id, picture.as_deref());
+                                super::widgets::paint_avatar(
+                                    ui,
+                                    palette,
+                                    rect,
+                                    name,
+                                    member_id,
+                                    picture.as_deref(),
+                                );
                                 if resp.clicked() {
                                     app.actions.push(Action::OpenChat(member_id.clone()));
                                 }
@@ -708,15 +814,22 @@ fn render_group_details_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    if ui.add_sized(
-                        [ui.available_width(), 28.0],
-                        egui::Button::new(
-                            egui::RichText::new("🚪 Sair do grupo")
-                                .font(theme::medium(12.0))
-                                .color(palette.danger)
-                        ).fill(palette.surface)
-                    ).clicked() {
-                        app.actions.push(Action::ShowDialog(Dialog::ConfirmLeaveGroup(chat.id.clone())));
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 28.0],
+                            egui::Button::new(
+                                egui::RichText::new("🚪 Sair do grupo")
+                                    .font(theme::medium(12.0))
+                                    .color(palette.danger),
+                            )
+                            .fill(palette.surface),
+                        )
+                        .clicked()
+                    {
+                        app.actions
+                            .push(Action::ShowDialog(Dialog::ConfirmLeaveGroup(
+                                chat.id.clone(),
+                            )));
                     }
                 }
             });
@@ -737,8 +850,15 @@ fn render_shared_media_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
                 Content::Video { media, .. } => {
                     media_list.push((msg.id.clone(), true, media.path.clone()));
                 }
-                Content::Document { media, file_name, .. } => {
-                    docs_list.push((msg.id.clone(), file_name.clone(), media.size, media.path.clone()));
+                Content::Document {
+                    media, file_name, ..
+                } => {
+                    docs_list.push((
+                        msg.id.clone(),
+                        file_name.clone(),
+                        media.size,
+                        media.path.clone(),
+                    ));
                 }
                 Content::Text { .. } => {
                     for (url, title) in msg.content.web_links() {
@@ -768,18 +888,36 @@ fn render_shared_media_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
 
                 ui.add_space(6.0);
 
-                let media_tab_id = ui.id().with("shared_media_tab");
+                let media_tab_id = ui.scope_id().with("shared_media_tab");
                 let current_tab: usize = ui.ctx().data(|d| d.get_temp(media_tab_id)).unwrap_or(0);
 
                 let mut next_tab = current_tab;
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(current_tab == 0, format!("🖼️ Mídias ({})", media_list.len())).clicked() {
+                    if ui
+                        .selectable_label(
+                            current_tab == 0,
+                            format!("🖼️ Mídias ({})", media_list.len()),
+                        )
+                        .clicked()
+                    {
                         next_tab = 0;
                     }
-                    if ui.selectable_label(current_tab == 1, format!("📄 Docs ({})", docs_list.len())).clicked() {
+                    if ui
+                        .selectable_label(
+                            current_tab == 1,
+                            format!("📄 Docs ({})", docs_list.len()),
+                        )
+                        .clicked()
+                    {
                         next_tab = 1;
                     }
-                    if ui.selectable_label(current_tab == 2, format!("🔗 Links ({})", links_list.len())).clicked() {
+                    if ui
+                        .selectable_label(
+                            current_tab == 2,
+                            format!("🔗 Links ({})", links_list.len()),
+                        )
+                        .clicked()
+                    {
                         next_tab = 2;
                     }
                 });
@@ -801,13 +939,19 @@ fn render_shared_media_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
                             let cell_w = 64.0;
                             let spacing = 6.0;
                             let avail = ui.available_width();
-                            let cols = ((avail + spacing) / (cell_w + spacing)).floor().max(1.0) as usize;
+                            let cols =
+                                ((avail + spacing) / (cell_w + spacing)).floor().max(1.0) as usize;
 
                             egui::Grid::new("shared_media_grid")
                                 .spacing([spacing, spacing])
                                 .show(ui, |ui| {
-                                    for (i, (msg_id, is_video, path_opt)) in media_list.iter().enumerate() {
-                                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(cell_w), Sense::click());
+                                    for (i, (msg_id, is_video, path_opt)) in
+                                        media_list.iter().enumerate()
+                                    {
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::splat(cell_w),
+                                            Sense::click(),
+                                        );
                                         let is_video = *is_video;
 
                                         if let Some(path) = path_opt {
@@ -817,12 +961,28 @@ fn render_shared_media_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
                                                 .corner_radius(CornerRadius::same(4))
                                                 .paint_at(ui, rect);
                                         } else {
-                                            ui.painter().rect_filled(rect, CornerRadius::same(4), palette.panel);
-                                            theme::paint_icon(ui, if is_video { Icon::Video } else { Icon::Image }, rect, 20.0, palette.dim);
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                CornerRadius::same(4),
+                                                palette.panel,
+                                            );
+                                            theme::paint_icon(
+                                                ui,
+                                                if is_video { Icon::Video } else { Icon::Image },
+                                                rect,
+                                                20.0,
+                                                palette.dim,
+                                            );
                                         }
 
                                         if is_video {
-                                            theme::paint_icon(ui, Icon::Video, rect, 18.0, Color32::WHITE);
+                                            theme::paint_icon(
+                                                ui,
+                                                Icon::Video,
+                                                rect,
+                                                18.0,
+                                                Color32::WHITE,
+                                            );
                                         }
 
                                         if resp.clicked() {
@@ -858,9 +1018,11 @@ fn render_shared_media_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
                     1 => {
                         if docs_list.is_empty() {
                             ui.label(
-                                egui::RichText::new("Nenhum documento compartilhado nesta conversa.")
-                                    .font(theme::regular(11.5))
-                                    .color(palette.dim),
+                                egui::RichText::new(
+                                    "Nenhum documento compartilhado nesta conversa.",
+                                )
+                                .font(theme::regular(11.5))
+                                .color(palette.dim),
                             );
                         } else {
                             for (msg_id, file_name, file_size, path_opt) in &docs_list {
@@ -870,7 +1032,7 @@ fn render_shared_media_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
                                         let name_btn = ui.link(
                                             egui::RichText::new(file_name)
                                                 .font(theme::medium(12.0))
-                                                .color(palette.text)
+                                                .color(palette.text),
                                         );
                                         if name_btn.clicked() {
                                             if let Some(path) = path_opt {
@@ -907,18 +1069,21 @@ fn render_shared_media_card(app: &mut App, ui: &mut egui::Ui, palette: &Palette,
                                     theme::icon(ui, Icon::ExternalLink, 14.0, palette.accent);
                                     ui.vertical(|ui| {
                                         let label = title_opt.as_deref().unwrap_or(url.as_str());
-                                        if ui.link(
-                                            egui::RichText::new(label)
-                                                .font(theme::medium(11.5))
-                                                .color(palette.accent)
-                                        ).clicked() {
+                                        if ui
+                                            .link(
+                                                egui::RichText::new(label)
+                                                    .font(theme::medium(11.5))
+                                                    .color(palette.accent),
+                                            )
+                                            .clicked()
+                                        {
                                             app.actions.push(Action::OpenUrl(url.clone()));
                                         }
                                         if title_opt.is_some() {
                                             ui.label(
                                                 egui::RichText::new(url)
                                                     .font(theme::regular(10.5))
-                                                    .color(palette.dim)
+                                                    .color(palette.dim),
                                             );
                                         }
                                     });
@@ -1322,7 +1487,7 @@ fn render_operations(
                 ui.label(format!("{upcoming_calls} call(s) próxima(s)"));
             });
 
-            let draft_id = egui::Id::new(("crm-sidecar-quick-work", app.id.as_str(), chat_id));
+            let draft_id = egui::Id::unique(("crm-sidecar-quick-work", app.id.as_str(), chat_id));
             let mut draft = ui.data_mut(|data| {
                 data.get_temp::<QuickWorkDraft>(draft_id)
                     .unwrap_or_default()
@@ -1844,7 +2009,7 @@ fn render_stage_selector(
 
                         // Delete deal button with confirmation
                         let delete_confirm_id =
-                            egui::Id::new(("sidecar_delete_deal_confirm", chat_id));
+                            egui::Id::unique(("sidecar_delete_deal_confirm", chat_id));
                         let is_deleting = ui
                             .ctx()
                             .data(|d| d.get_temp::<bool>(delete_confirm_id))
@@ -1941,8 +2106,8 @@ fn render_deal_value(
 
                 ui.add_space(6.0);
 
-                let value_input_id = egui::Id::new(("sidecar_deal_value_input", chat_id));
-                let value_err_id = egui::Id::new(("sidecar_deal_value_error", chat_id));
+                let value_input_id = egui::Id::unique(("sidecar_deal_value_input", chat_id));
+                let value_err_id = egui::Id::unique(("sidecar_deal_value_error", chat_id));
                 let mut val_str = ui
                     .ctx()
                     .data(|d| d.get_temp::<String>(value_input_id))
@@ -2123,7 +2288,7 @@ fn render_tags(
                 }
 
                 // Add tag row
-                let tag_input_id = egui::Id::new(("sidecar_new_tag_input", chat_id));
+                let tag_input_id = egui::Id::unique(("sidecar_new_tag_input", chat_id));
                 let mut new_tag = ui
                     .ctx()
                     .data(|d| d.get_temp::<String>(tag_input_id))
@@ -2198,7 +2363,7 @@ fn render_internal_notes(
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.vertical(|ui| {
-                let notes_id = egui::Id::new(("sidecar_internal_notes", chat_id));
+                let notes_id = egui::Id::unique(("sidecar_internal_notes", chat_id));
                 let mut notes_draft = ui
                     .ctx()
                     .data(|d| d.get_temp::<String>(notes_id))
@@ -2403,7 +2568,7 @@ fn render_followups(app: &mut App, ui: &mut egui::Ui, palette: &Palette, chat_id
 
                 // Add reminder section
                 ui.add_space(4.0);
-                let reminder_input_id = egui::Id::new(("sidecar_new_followup_title", chat_id));
+                let reminder_input_id = egui::Id::unique(("sidecar_new_followup_title", chat_id));
                 let mut title = ui
                     .ctx()
                     .data(|d| d.get_temp::<String>(reminder_input_id))

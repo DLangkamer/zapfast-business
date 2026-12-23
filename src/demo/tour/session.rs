@@ -9,6 +9,14 @@ use crate::{
 pub fn respond(app: &mut App) {
     for command in app.backend.take_demo_commands() {
         match command {
+            Command::SetArchived(chat, archived) => {
+                if let Some(shown) = app.chats.iter_mut().find(|shown| shown.id == chat) {
+                    shown.archived = archived;
+                    if archived && app.open_chat.as_deref() == Some(chat.as_str()) {
+                        app.actions.push(crate::model::Action::CloseChat);
+                    }
+                }
+            }
             Command::CreatePoll { chat, draft } => {
                 let state = crate::model::PollState {
                     selectable: draft.selectable(),
@@ -61,14 +69,31 @@ pub fn respond(app: &mut App) {
                 }
                 app.poll_voting.remove(&(chat, message));
             }
+            // No network offline: only the sample's own site has a card.
+            Command::FetchLinkPreview { url } => {
+                let preview = link_preview(&url);
+                app.link_preview_arrived(url, preview);
+            }
             Command::SendText {
                 chat,
                 text,
                 quoting,
                 mentions,
+                preview,
             } => {
                 let quoted = quoting.and_then(|id| quote(app, &chat, id));
-                let mut row = outgoing(app, &chat, Content::text(text));
+                let (content, thumbnail) = match preview {
+                    Some(preview) => (
+                        Content::Text {
+                            text,
+                            preview: Some(preview.preview),
+                        },
+                        preview.thumbnail,
+                    ),
+                    None => (Content::text(text), None),
+                };
+                let mut row = outgoing(app, &chat, content);
+                row.thumbnail = thumbnail;
                 row.quoted = quoted;
                 row.mentions = mentions
                     .into_iter()
@@ -78,6 +103,59 @@ pub fn respond(app: &mut App) {
                     })
                     .collect();
                 append(app, row);
+            }
+            Command::InspectPicture { target, path } => {
+                let size = std::fs::read(&path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| crate::backend::picture_edit::inspect(&bytes));
+                match size {
+                    Ok((width, height)) => {
+                        app.picture_edit = Some(crate::model::PictureEdit::new(
+                            target,
+                            crate::model::PictureSource::File(path),
+                            width,
+                            height,
+                        ));
+                    }
+                    Err(error) => app.toast_error(error),
+                }
+            }
+            Command::ApplyPictureEdit {
+                target,
+                source,
+                width,
+                height,
+                crop,
+                turns,
+            } => {
+                // The same work the worker would do, on this thread instead.
+                let written = crate::backend::picture_edit::write(
+                    &source,
+                    width,
+                    height,
+                    crop,
+                    turns,
+                    &app.dirs.media_cache_dir().join("edited"),
+                );
+                match written {
+                    // Applied the same way the app applies it: only while that
+                    // attachment is still staged.
+                    Ok(path) => {
+                        if let Some(at) = app.staged_at(target) {
+                            app.pending[at].item = crate::app::Pending::File(path);
+                            if let Some(origin) = app.picture_applying.remove(&target) {
+                                app.picture_origins.insert(target, origin);
+                            }
+                        } else {
+                            app.picture_applying.remove(&target);
+                        }
+                    }
+                    Err(error) => {
+                        app.picture_applying.remove(&target);
+                        app.toast_error(error);
+                    }
+                }
+                app.picture_edit = None;
             }
             Command::SendSticker {
                 chat,
@@ -97,15 +175,55 @@ pub fn respond(app: &mut App) {
                     Content::Sticker {
                         media,
                         animated: false,
+                        audio: None,
                     },
                 );
                 row.quoted = quoting.and_then(|id| quote(app, &chat, id));
                 append(app, row);
             }
+            // A further page: the same pictures again, as new results.
+            Command::SearchGifs {
+                query,
+                offset,
+                request,
+                ..
+            } if offset > 0 => {
+                let gifs = app
+                    .gif_results
+                    .iter()
+                    .rev()
+                    .map(|gif| crate::model::Gif {
+                        id: format!("{}-{offset}", gif.id),
+                        ..gif.clone()
+                    })
+                    .collect();
+                app.backend.deliver_demo_event(crate::backend::Event::Gifs {
+                    query,
+                    offset,
+                    request,
+                    results: Ok(crate::model::GifPage {
+                        gifs,
+                        next_offset: None,
+                    }),
+                });
+            }
             Command::SearchGifs { .. } => {
                 // The offline results were rendered before the tour began.
                 app.gif_pending = false;
                 app.gif_error = None;
+            }
+            Command::SetBlocked { chat, blocked } => {
+                let ids = app.blocklist.ids.get_or_insert_with(Default::default);
+                if blocked {
+                    ids.insert(chat);
+                } else {
+                    ids.remove(&chat);
+                }
+            }
+            Command::SetDisappearingTimer { chat, seconds } => {
+                if let Some(known) = app.chat_mut(&chat) {
+                    known.ephemeral_expiration = Some(seconds);
+                }
             }
             Command::RecentStickers => app.stickers_pending = false,
             Command::SearchChatMessages {
@@ -196,19 +314,79 @@ pub fn respond(app: &mut App) {
                     }
                 }
             }
+            // The engine's answers to the call screen's own controls: the
+            // call as it now is, as the worker reports it.
+            Command::SetCallMuted(muted) => update_call(app, |call| call.muted = muted),
+            Command::SetCallSpeakerMuted(muted) => {
+                update_call(app, |call| call.speaker_muted = muted);
+            }
+            Command::SetCallCamera(on) => update_call(app, |call| call.camera_on = on),
+            Command::AnswerCall => update_call(app, |call| {
+                call.phase = crate::calls::CallPhase::Active;
+                call.started = Some(std::time::Instant::now());
+                call.remote_video = call.video;
+                call.camera_on = call.video;
+            }),
+            Command::LoadCallLog => {
+                // The sample's history, with the calls made on this run.
+                let mut log = super::super::call_entries(crate::util::now());
+                log.extend(
+                    app.conversations
+                        .values()
+                        .flat_map(|conversation| &conversation.messages)
+                        .filter(|row| row.id.starts_with(super::calls::ENTRY))
+                        .cloned(),
+                );
+                log.sort_by_key(|row| std::cmp::Reverse(row.timestamp));
+                app.call_log = log;
+                app.call_log_loaded = true;
+            }
             _ => {}
         }
     }
 }
 
-fn quote(app: &App, chat: &str, id: String) -> Option<Quoted> {
-    let row = app.conversations.get(chat)?.message(&id)?;
+/// The card for a link to the sample's own site, as the worker would make it.
+fn link_preview(url: &str) -> Option<crate::model::ComposedPreview> {
+    url.contains("spotifast.rocks")
+        .then(|| crate::model::ComposedPreview {
+            preview: crate::model::LinkPreview {
+                url: url.to_owned(),
+                title: Some("spotifast.rocks".into()),
+                description: Some(
+                    "Spotify, native and fast. A lightweight Spotify client written in Rust with egui."
+                        .into(),
+                ),
+            },
+            thumbnail: Some(super::super::stock::thumbnail(super::super::stock::SPOTIFAST)),
+        })
+}
+
+/// Delivers the call on screen, changed by `change`, as the worker's next
+/// word on it.
+pub(super) fn update_call(app: &mut App, change: impl FnOnce(&mut crate::calls::CallUpdate)) {
+    let Some(mut call) = app.call.clone().filter(|call| call.phase.is_live()) else {
+        return;
+    };
+    change(&mut call);
+    app.backend
+        .deliver_demo_event(crate::backend::Event::Call(Box::new(call)));
+}
+
+/// Resolves an explicit quote source rather than assuming it belongs to the destination chat.
+fn quote(app: &App, chat: &str, target: crate::model::ReplyTarget) -> Option<Quoted> {
+    let row = app
+        .conversations
+        .get(target.source_chat(chat))?
+        .message(&target.id)?;
     Some(Quoted {
+        labelled: Some(row.content.labelled()),
+        chat: target.chat,
         sender: row.sender.clone(),
         sender_name: row.sender_name.clone(),
         summary: row.summary(),
         mentions: row.mentions.clone(),
-        id,
+        id: target.id,
     })
 }
 
@@ -226,10 +404,11 @@ fn outgoing(app: &App, chat: &str, content: Content) -> Message {
     )
 }
 
-fn append(app: &mut App, row: Message) {
+pub(super) fn append(app: &mut App, row: Message) {
     if let Some(chat) = app.chats.iter_mut().find(|chat| chat.id == row.chat) {
         chat.last_activity = row.timestamp;
         chat.last = Some(LastMessage {
+            labelled: row.content.labelled(),
             from_me: row.from_me,
             sender: row.sender.clone(),
             sender_name: row.sender_name.clone(),

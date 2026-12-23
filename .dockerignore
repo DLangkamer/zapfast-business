@@ -1,0 +1,4 @@
+# The Business server image copies the source tree; leave out what it does not need.
+target
+.git
+data

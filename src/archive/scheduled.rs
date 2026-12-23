@@ -1,6 +1,7 @@
-﻿//! Durable scheduled text and voice messages stored in the encrypted archive.
+//! Durable scheduled text and voice messages stored in the encrypted archive.
 
 use super::{Archive, Result, params};
+use crate::model::ReplyTarget;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scheduled_messages (
@@ -28,7 +29,7 @@ pub struct ScheduledMessage {
     pub chat: String,
     pub text: String,
     pub mentions: Vec<String>,
-    pub quoting: Option<String>,
+    pub quoting: Option<ReplyTarget>,
     pub send_at: i64,
     pub kind: ScheduledKind,
     pub voice: Option<Vec<f32>>,
@@ -40,7 +41,7 @@ impl Archive {
         chat: &str,
         text: &str,
         mentions: &[String],
-        quoting: Option<&str>,
+        quoting: Option<&ReplyTarget>,
         send_at: i64,
     ) -> Result<i64> {
         self.connection.execute(
@@ -50,7 +51,7 @@ impl Archive {
                 chat,
                 text,
                 serde_json::to_string(mentions).unwrap_or_else(|_| "[]".into()),
-                quoting,
+                quoting.map(target_to_store),
                 send_at,
                 crate::util::now(),
             ],
@@ -75,7 +76,7 @@ impl Archive {
                 chat: row.get(1)?,
                 text: row.get(2)?,
                 mentions: serde_json::from_str(&mentions).unwrap_or_default(),
-                quoting: row.get(4)?,
+                quoting: row.get::<_, Option<String>>(4)?.map(stored_target),
                 send_at: row.get(5)?,
                 kind,
                 voice: row.get::<_, Option<Vec<u8>>>(7)?.map(bytes_to_samples),
@@ -101,7 +102,7 @@ impl Archive {
                 chat: row.get(1)?,
                 text: row.get(2)?,
                 mentions: serde_json::from_str(&mentions).unwrap_or_default(),
-                quoting: row.get(4)?,
+                quoting: row.get::<_, Option<String>>(4)?.map(stored_target),
                 send_at: row.get(5)?,
                 kind,
                 voice: row.get::<_, Option<Vec<u8>>>(7)?.map(bytes_to_samples),
@@ -114,7 +115,7 @@ impl Archive {
         &self,
         chat: &str,
         samples: &[f32],
-        quoting: Option<&str>,
+        quoting: Option<&ReplyTarget>,
         send_at: i64,
     ) -> Result<i64> {
         let bytes: Vec<u8> = samples
@@ -124,7 +125,7 @@ impl Archive {
         self.connection.execute(
             "INSERT INTO scheduled_messages (chat, text, mentions, quoting, send_at, created_at, kind, voice)
              VALUES (?1, '', '[]', ?2, ?3, ?4, 'voice', ?5)",
-            params![chat, quoting, send_at, crate::util::now(), bytes],
+            params![chat, quoting.map(target_to_store), send_at, crate::util::now(), bytes],
         )?;
         Ok(self.connection.last_insert_rowid())
     }
@@ -134,14 +135,14 @@ impl Archive {
         chat: &str,
         paths: &[std::path::PathBuf],
         caption: Option<&str>,
-        quoting: Option<&str>,
+        quoting: Option<&ReplyTarget>,
         send_at: i64,
     ) -> Result<i64> {
         let payload = serde_json::to_string(&(paths, caption)).unwrap_or_else(|_| "[]".into());
         self.connection.execute(
             "INSERT INTO scheduled_messages (chat, text, mentions, quoting, send_at, created_at, kind, voice)
              VALUES (?1, ?2, '[]', ?3, ?4, ?5, 'files', NULL)",
-            params![chat, payload, quoting, send_at, crate::util::now()],
+            params![chat, payload, quoting.map(target_to_store), send_at, crate::util::now()],
         )?;
         Ok(self.connection.last_insert_rowid())
     }
@@ -162,6 +163,25 @@ impl Archive {
         self.connection
             .execute("DELETE FROM scheduled_messages WHERE id = ?1", [id])?;
         Ok(())
+    }
+}
+
+/// The stored form of a quote: the message id alone, as every earlier version
+/// wrote it, or an `[id, chat]` pair for a private reply to a group message.
+fn target_to_store(target: &ReplyTarget) -> String {
+    match &target.chat {
+        None => target.id.clone(),
+        Some(chat) => serde_json::json!([target.id, chat]).to_string(),
+    }
+}
+
+fn stored_target(stored: String) -> ReplyTarget {
+    match serde_json::from_str::<(String, String)>(&stored) {
+        Ok((id, chat)) => ReplyTarget {
+            id,
+            chat: Some(chat),
+        },
+        Err(_) => stored.into(),
     }
 }
 
@@ -189,7 +209,7 @@ mod tests {
                     "group@g.us",
                     "planned message",
                     &["one@s.whatsapp.net".into()],
-                    Some("quoted"),
+                    Some(&"quoted".into()),
                     200,
                 )
                 .unwrap();
@@ -201,6 +221,7 @@ mod tests {
         assert_eq!(due[0].text, "planned message");
         assert_eq!(due[0].mentions, vec!["one@s.whatsapp.net"]);
         assert_eq!(due[0].kind, ScheduledKind::Text);
+        assert_eq!(due[0].quoting, Some("quoted".into()));
         archive.delete_scheduled(id).unwrap();
         assert!(archive.scheduled_due(i64::MAX).unwrap().is_empty());
     }
@@ -211,14 +232,20 @@ mod tests {
         let text = archive
             .schedule_text("peer", "before", &[], None, 200)
             .unwrap();
+        // A private reply keeps the group its quote came from.
+        let private = ReplyTarget {
+            id: "quoted".into(),
+            chat: Some("origin@g.us".into()),
+        };
         let voice = archive
-            .schedule_voice("group", &[0.25, -0.5, 1.0], Some("quoted"), 300)
+            .schedule_voice("group", &[0.25, -0.5, 1.0], Some(&private), 300)
             .unwrap();
         archive.update_scheduled(text, Some("after"), 250).unwrap();
         let rows = archive.scheduled_messages().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].text.as_str(), rows[0].send_at), ("after", 250));
         assert_eq!(rows[1].kind, ScheduledKind::Voice);
+        assert_eq!(rows[1].quoting, Some(private));
         assert_eq!(rows[1].voice.as_deref(), Some(&[0.25, -0.5, 1.0][..]));
         archive.delete_scheduled(voice).unwrap();
         assert_eq!(archive.scheduled_messages().unwrap().len(), 1);

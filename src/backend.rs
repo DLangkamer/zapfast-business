@@ -4,12 +4,18 @@
 //! work. Commands and events cross channels, and events wake the UI.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::model::{Chat, ChatId, Contact, Gif, GifError, MediaItem, Message, PollDraft, StickerPack};
+use crate::model::{
+    Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, Message, PollDraft,
+    StatusUpdate, StickerPack, StorageStats,
+};
 use crate::paths::AccountDirs;
+
+pub(crate) mod picture_edit;
 
 // Re-exported so the picker can detect pasted Signal pack links.
 pub mod meta_capi;
@@ -18,7 +24,15 @@ pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
-pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS};
+pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
+
+/// Result of a deletion request, without protocol errors crossing the bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageRemovalOutcome {
+    Accepted,
+    /// The library cannot establish whether the write was accepted.
+    Uncertain,
+}
 
 /// Phone-link state.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,11 +78,35 @@ impl LinkStatus {
 mod tests {
     use super::LinkStatus;
 
+    /// Quitting stops waiting for a runtime still busy at the deadline,
+    /// and waits for one that ends in time.
+    #[test]
+    fn quitting_waits_for_the_runtime_only_until_the_deadline() {
+        use std::time::{Duration, Instant};
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (mut busy, _) = super::Backend::detached();
+        busy.thread = Some(std::thread::spawn(move || {
+            let _ = held.recv();
+        }));
+        assert!(!busy.wait_for_shutdown(Instant::now() + Duration::from_millis(50)));
+        release.send(()).unwrap();
+
+        let (mut done, _) = super::Backend::detached();
+        done.thread = Some(std::thread::spawn(|| {}));
+        assert!(done.wait_for_shutdown(Instant::now() + Duration::from_secs(60)));
+        let (mut never_started, _) = super::Backend::detached();
+        assert!(never_started.wait_for_shutdown(Instant::now()));
+    }
+
     #[test]
     fn backend_waits_for_window_acknowledgement_before_touching_storage() {
         let directory = tempfile::tempdir().unwrap();
         let dirs = crate::paths::AppDirs::under(directory.path());
-        let mut backend = super::Backend::spawn(dirs.as_account(), super::Waker::default());
+        let mut backend = super::Backend::spawn(
+            dirs.as_account(),
+            crate::i18n::Locale::default(),
+            super::Waker::default(),
+        );
         assert!(!dirs.session_db().exists());
         assert!(!dirs.archive_db().exists());
         // Closing before a first frame must cancel startup without connecting
@@ -114,8 +152,37 @@ pub struct CreatedPoll {
     pub recipients: Vec<String>,
 }
 
+/// An attachment's place in its chat's line of sends.
+#[derive(Debug)]
+pub struct SendTurn {
+    /// Resolved once the attachment has gone out or failed, so the next one
+    /// may follow it.
+    pub done: tokio::sync::oneshot::Sender<()>,
+    /// The linked session it was staged in: after a sign-out it is dropped,
+    /// never archived or sent from the account linked next.
+    pub generation: u64,
+    /// Settles this attachment's send against the reader's cancel.
+    pub gate: crate::model::UploadGate,
+}
+
 #[derive(Debug)]
 pub enum Command {
+    FetchBlocklist,
+    SetBlocked {
+        chat: ChatId,
+        blocked: bool,
+    },
+    /// Internal replies from the library, bound to the requesting session.
+    BlocklistFetched {
+        generation: u64,
+        result: Result<Vec<ChatId>, ()>,
+    },
+    BlockedSet {
+        generation: u64,
+        chat: ChatId,
+        blocked: bool,
+        result: Result<(), ()>,
+    },
     RefreshPoll {
         chat: ChatId,
         message: String,
@@ -153,21 +220,34 @@ pub enum Command {
     SendText {
         chat: ChatId,
         text: String,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
         mentions: Vec<String>,
+        /// A preview built here for the first link in `text`.
+        preview: Option<crate::model::ComposedPreview>,
+    },
+    /// Reads the page behind a link in the composer; answered by
+    /// [`Event::LinkPreview`]. A newer request replaces an unfinished one.
+    FetchLinkPreview {
+        url: String,
+    },
+    SendLocation {
+        chat: ChatId,
+        latitude: f64,
+        longitude: f64,
+        quoting: Option<crate::model::ReplyTarget>,
     },
     /// Stores a text message for background delivery at a Unix timestamp.
     ScheduleText {
         chat: ChatId,
         text: String,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
         mentions: Vec<String>,
         send_at: i64,
     },
     ScheduleVoice {
         chat: ChatId,
         samples: Vec<f32>,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
         send_at: i64,
     },
     ListScheduled,
@@ -183,16 +263,44 @@ pub enum Command {
         button: usize,
         choice: Option<usize>,
     },
-    /// Forwards archived messages to another chat, oldest first.
+    /// Forwards archived messages to each chat in `to_chats`, oldest first.
+    /// The whole batch is refused when it names more chats than
+    /// [`forward_limit`](crate::model::forward_limit) allows for these messages.
     Forward {
         from_chat: ChatId,
         messages: Vec<String>,
-        to_chat: ChatId,
+        to_chats: Vec<ChatId>,
+    },
+    /// Asks how many chats these messages may be forwarded to at once,
+    /// answered with [`Event::ForwardLimit`].
+    ForwardLimit {
+        from_chat: ChatId,
+        messages: Vec<String>,
     },
     /// Updates our typing state in a chat.
     Composing {
         chat: ChatId,
         composing: bool,
+    },
+    SetChatExportAllowed(bool),
+    ExportChat {
+        request: u64,
+        chat: ChatId,
+        include_media: bool,
+    },
+    CancelChatExport,
+    ChatExportTarget {
+        request: u64,
+        include_media: bool,
+        target: Option<PathBuf>,
+    },
+    ChatExportProgress {
+        request: u64,
+        counts: crate::archive::chat_export::Counts,
+    },
+    ChatExportFinished {
+        request: u64,
+        result: Result<Option<(PathBuf, crate::archive::chat_export::Counts)>, String>,
     },
     /// Stores the open chat's unsent text, so it survives a restart.
     SaveDraft {
@@ -227,6 +335,8 @@ pub enum Command {
         chat: ChatId,
         before: Option<PageKey>,
     },
+    /// Asks for one chat's active pins, for the line under its header.
+    LoadPins(ChatId),
     /// Requests messages before the archive's earliest message. `explicit`
     /// marks a request the reader made by scrolling to the top: only those
     /// report a phone that did not answer, since automatic requests (short
@@ -235,15 +345,47 @@ pub enum Command {
         chat: ChatId,
         explicit: bool,
     },
+    /// Requests phone history immediately before an archived message to repair
+    /// gaps or ordering inside an already loaded conversation.
+    ReloadHistory {
+        chat: ChatId,
+        message: String,
+    },
+    /// Whether the background may fetch older history, and the chat the reader
+    /// has open, so it is asked for its older messages first.
+    SetHistoryPrefetch {
+        on: bool,
+        focused: Option<ChatId>,
+    },
+    /// A page of the chat's photos and playable videos, answered by
+    /// `Event::ChatMedia`. `None` asks for the newest page; `around` centres it
+    /// on one message, so a viewer opened on a photo older than the newest
+    /// page still has an album to step through. Any view that lists a chat's
+    /// photos and clips (the viewer's album, a chat's media panel) asks this
+    /// way and tells its answer apart by `chat` and `around`.
+    LoadChatMedia {
+        chat: ChatId,
+        around: Option<String>,
+    },
     Download {
+        /// Asked for by the reader: no size limit, a deadline that grows
+        /// with the file.
+        manual: bool,
         card: Option<usize>,
         chat: ChatId,
         message: String,
     },
+    /// Downloads a motion photo's clip.
+    DownloadMotion {
+        chat: ChatId,
+        message: String,
+    },
     /// Requests a profile picture; `full` selects the info-dialog size.
+    /// `force` asks WhatsApp even when the cached copy is still fresh.
     FetchAvatar {
         id: String,
         full: bool,
+        force: bool,
     },
     /// Loads archived messages from `id` through the current page.
     LoadUntil {
@@ -262,19 +404,56 @@ pub enum Command {
         from: Option<i64>,
         until: Option<i64>,
     },
+    /// Stars or unstars one archived message.
+    SetStar {
+        chat: ChatId,
+        message: String,
+        starred: bool,
+    },
+    /// Asks for the starred messages.
+    LoadStarred,
+    /// Result of a star or unstar request.
+    Starred {
+        chat: ChatId,
+        message: String,
+        starred: bool,
+        /// Which attempt this answer belongs to. A later click or a phone
+        /// update wins, and this answer is ignored.
+        generation: u64,
+        /// The account that asked. A request that outlives its account must
+        /// not write the next one, whose generations start over.
+        session: u64,
+        result: Result<(), String>,
+    },
+    /// Lists one chat's pictures, videos, documents and links for the info
+    /// panel. `request` comes back with the answer, so a late answer to an
+    /// earlier request is told apart from the one being waited for.
+    ListChatShared {
+        chat: ChatId,
+        request: u64,
+    },
     /// Creates an archive chat before its first message is sent.
     EnsureChat {
         chat: ChatId,
         name: String,
     },
+    /// Internal: the id a phone-history request went out under, which the
+    /// phone's answer names. `serial` is the worker's number for the request.
+    OlderSent {
+        chat: ChatId,
+        serial: u64,
+        request: String,
+    },
     /// Internal result for a failed phone-history request.
     OlderFailed {
         chat: ChatId,
+        serial: u64,
         error: String,
     },
     /// Internal group-metadata failure.
     GroupInfoFailed {
         chat: ChatId,
+        request_generation: u64,
         /// Whether the server refusal is permanent.
         permanent: bool,
     },
@@ -284,24 +463,65 @@ pub enum Command {
         text: String,
         mentions: Vec<String>,
     },
+    /// Internal: the id an edit sent from here went out under.
+    EditSent {
+        chat: ChatId,
+        id: String,
+        edit: String,
+        session: u64,
+    },
+    /// Internal: WhatsApp's answer to an edit sent from here. The archive
+    /// takes the new text only once WhatsApp accepts it.
+    EditSettled {
+        chat: ChatId,
+        id: String,
+        /// Orders edits sent from here, so a late answer to an older one
+        /// cannot replace a newer one.
+        generation: u64,
+        accepted: Result<(crate::model::Content, Vec<crate::model::MentionRef>), String>,
+    },
     Revoke {
         chat: ChatId,
         id: String,
+    },
+    /// Internal: WhatsApp refused our revoke of `id`; `marked` says this
+    /// revoke put the deleted mark on it, which then comes off again.
+    RevokeFailed {
+        chat: ChatId,
+        id: String,
+        marked: bool,
+        error: String,
     },
     DeleteLocal {
         chat: ChatId,
         id: String,
     },
-    /// Selects and sends files with the desktop picker.
-    PickFiles(ChatId),
+    /// Completion of the account's deletion sync, before removing our copy.
+    MessageDeletedForMe {
+        generation: u64,
+        chat: ChatId,
+        id: String,
+        outcome: MessageRemovalOutcome,
+    },
+    /// Selects files with the desktop picker for the composer. `documents`
+    /// stages them to go as documents, pictures included.
+    PickFiles {
+        chat: ChatId,
+        documents: bool,
+    },
     /// Sends files with the caption on the first.
     SendFiles {
         chat: ChatId,
         paths: Vec<PathBuf>,
+        /// Sends every file as a document with its original bytes, instead
+        /// of turning pictures, videos and audio into media messages.
+        documents: bool,
+        /// Sends the one supported photo as a WhatsApp view-once message.
+        view_once: bool,
         caption: Option<String>,
         mentions: Vec<String>,
         /// The message the first file replies to.
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
     },
     /// Sends a clipboard image as straight-alpha RGBA.
     SendImage {
@@ -309,9 +529,11 @@ pub enum Command {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+        /// Sends this pasted picture as a WhatsApp view-once message.
+        view_once: bool,
         caption: Option<String>,
         mentions: Vec<String>,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
     },
     /// Syncs chat mute state. `Some(0)` is indefinite and `None` unmutes.
     SetMuted(ChatId, Option<i64>),
@@ -378,7 +600,102 @@ pub enum Command {
     SendVoice {
         chat: ChatId,
         samples: Vec<f32>,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
+    },
+    /// Places a 1:1 call, or starts a call in a group for a group chat, offering video from the
+    /// first frame when asked.
+    ///
+    /// `generation` is the one the window already drew the call under, and `cancel` is set when
+    /// the reader hangs up before the offer has gone out, so the peer is never rung for it.
+    StartCall {
+        chat: ChatId,
+        video: bool,
+        generation: u64,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    /// Joins a call link by its token, with video for a video call's link. `generation` and
+    /// `cancel` are what [`Command::StartCall`] carries.
+    JoinCallLink {
+        token: String,
+        video: bool,
+        generation: u64,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    /// Answers the ringing incoming call with the real `<accept>`.
+    AnswerCall,
+    /// Declines the ringing incoming call with the real `<reject>`.
+    DeclineCall,
+    /// Ends the current call.
+    HangupCall,
+    /// Mutes or unmutes the current call's microphone through the engine.
+    SetCallMuted(bool),
+    /// Silences the call's speaker here, or lets it play again; the peer is not told.
+    SetCallSpeakerMuted(bool),
+    /// Turns the current call's camera on or off.
+    SetCallCamera(bool),
+    /// Rebinds the current call's microphone; `None` is the system default.
+    SetCallMicrophone(Option<String>),
+    /// Rebinds the current call's speaker; `None` is the system default.
+    SetCallSpeaker(Option<String>),
+    /// Switches the current call's camera node.
+    SetCallCameraDevice(Option<String>),
+    /// Lists the microphones, speakers and cameras the call screen offers.
+    RefreshCallDevices,
+    /// Reads the account's call entries for the Calls page.
+    LoadCallLog,
+    /// Reads the account's status updates for the Updates page.
+    LoadStatuses,
+    /// Posts a text status, painted on `background` (0xAARRGGBB). `attempt`
+    /// comes back with the answer.
+    SendStatusText {
+        attempt: u64,
+        text: String,
+        background: u32,
+    },
+    /// Posts a picture status, `path` pointing at the picture; `caption` rides
+    /// along with it.
+    SendStatusImage {
+        attempt: u64,
+        path: PathBuf,
+        caption: Option<String>,
+    },
+    /// Picks a picture for a status post with the desktop picker; `token`
+    /// comes back with the answer, so a late pick cannot fill a newer draft.
+    PickStatusImage {
+        token: u64,
+    },
+    /// Marks one status viewed here and, when `receipts`, tells WhatsApp.
+    MarkStatusViewed {
+        id: String,
+        sender: String,
+        receipts: bool,
+    },
+    /// Downloads a status's picture or video from the post's stored
+    /// protobuf: a video once the viewer shows it, either one again after a
+    /// failure.
+    FetchStatusMedia {
+        id: String,
+    },
+    /// Internal: a status we posted went out, under `session`.
+    StatusPosted {
+        session: u64,
+        attempt: u64,
+        id: String,
+        content: Content,
+        background: Option<u32>,
+    },
+    /// Internal: a status picture or video finished downloading, or failed,
+    /// under `session`.
+    StatusDownloaded {
+        session: u64,
+        id: String,
+        result: Result<PathBuf, String>,
+    },
+    /// Internal: posting a status failed, under `session`.
+    StatusFailed {
+        session: u64,
+        attempt: u64,
+        error: String,
     },
     /// Sends a played receipt for a voice message.
     MarkPlayed {
@@ -391,7 +708,7 @@ pub enum Command {
     SendSticker {
         chat: ChatId,
         path: PathBuf,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
     },
     /// Saves a sticker file.
     SaveSticker {
@@ -412,6 +729,24 @@ pub enum Command {
     /// Internal: the one-time replay of the phone's contacts, for the first
     /// names saved before ZapFast kept them, finished.
     FirstNamesRecovered {
+        complete: bool,
+    },
+    /// Internal: the names of bot chats, from their profiles; `failed` when
+    /// the query failed and should be asked again on the next connection.
+    BotNames {
+        generation: u64,
+        names: Vec<(String, String)>,
+        failed: bool,
+    },
+    /// Internal: the one-time replay of the phone's stars, for those made
+    /// before ZapFast followed them, finished.
+    StarsRecovered {
+        complete: bool,
+    },
+    /// Internal: the replay of `regular_high` for Muse/WASA bot root secrets
+    /// finished.
+    WasaRootsRecovered {
+        generation: u64,
         complete: bool,
     },
     /// Internal: a favorite from the phone finished downloading.
@@ -444,6 +779,26 @@ pub enum Command {
     },
     /// Asks for an audio file for one chat's notifications.
     PickChatSound(ChatId),
+    /// Stores a chat's own voice message speed.
+    SetChatVoiceSpeed {
+        chat: ChatId,
+        speed: Option<f32>,
+    },
+    /// Changes a chat's disappearing-message timer; `0` turns it off.
+    SetDisappearingTimer {
+        chat: ChatId,
+        seconds: u32,
+    },
+    /// Internal: a disappearing-timer change went out. `Ok` carries the sent
+    /// message's id and setting time, whose server ack decides whether the
+    /// timer is written. `session` identifies the account this completion
+    /// belongs to.
+    TimerSet {
+        chat: ChatId,
+        session: u64,
+        seconds: u32,
+        result: Result<(String, i64), String>,
+    },
     /// Asks for a folder for new downloads.
     PickDownloadFolder,
     /// Asks for a wallpaper image and copies it into the state directory.
@@ -464,7 +819,7 @@ pub enum Command {
         chat: ChatId,
         name: String,
     },
-    /// Updates a group's description on WhatsApp.
+    /// Changes a group's description on WhatsApp; empty removes it.
     SetGroupDescription {
         chat: ChatId,
         description: String,
@@ -478,16 +833,62 @@ pub enum Command {
         chat: ChatId,
         jpeg: Option<Vec<u8>>,
     },
-    /// Internal: WhatsApp answered a change to a group's name or photo.
+    /// Asks for a picture for a group being created, and answers with
+    /// `Event::NewGroupPicture`: cropped and encoded as a group photo is.
+    PickNewGroupPicture,
+    /// Creates a group with us as its admin, answered by `Event::GroupCreated`.
+    /// `members` are canonical chat ids; `picture` a staged JPEG from
+    /// `PickNewGroupPicture`, set once the group exists.
+    CreateGroup {
+        request: u64,
+        subject: String,
+        members: Vec<ChatId>,
+        picture: Option<std::path::PathBuf>,
+    },
+    /// Internal: WhatsApp answered `CreateGroup`.
+    GroupCreated {
+        request: u64,
+        result: Result<CreatedGroup, crate::new_group::CreateFailure>,
+        picture: Option<std::path::PathBuf>,
+    },
+    /// Asks for a group's invite link, answered by `Event::GroupInviteLink`;
+    /// `reset` revokes the old link first, for admins.
+    GroupInviteLink {
+        chat: ChatId,
+        reset: bool,
+    },
+    /// Adds people to a group, answered by `Event::GroupMembersAdded`.
+    /// `members` are canonical chat ids.
+    AddGroupMembers {
+        chat: ChatId,
+        members: Vec<ChatId>,
+    },
+    /// Changes one of a group's permissions, for its admins: `members`
+    /// true lets every member (for approval, turns it on).
+    SetGroupPermission {
+        chat: ChatId,
+        permission: crate::group_admin::Permission,
+        members: bool,
+    },
+    /// Makes a member an admin, dismisses one, or removes them.
+    ChangeGroupMember {
+        chat: ChatId,
+        member: ChatId,
+        change: crate::group_admin::MemberChange,
+    },
+    /// Internal: WhatsApp answered one of the group management commands.
+    GroupManaged {
+        chat: ChatId,
+        answer: GroupAnswer,
+    },
+    /// Internal: WhatsApp answered a change to a group's name, photo or
+    /// timer. `session` is the account session the change was sent under; a
+    /// completion from a departed session is discarded.
     GroupEdited {
         chat: ChatId,
         edit: GroupEdit,
+        session: u64,
         result: Result<(), String>,
-    },
-    /// Internal: WhatsApp answered a change to a group's description.
-    GroupDescriptionEdited {
-        chat: ChatId,
-        result: Result<String, String>,
     },
     /// Internal: the server accepted a profile change.
     ProfileSaved {
@@ -497,20 +898,42 @@ pub enum Command {
     },
     /// Where new downloads go; `None` is the cache.
     SetDownloadFolder(Option<std::path::PathBuf>),
+    /// The microphone, speaker and camera picked in Settings, for the calls this account makes
+    /// and answers from now on. A call already up keeps the devices it has.
+    SetPreferredDevices(crate::settings::DevicePreferences),
+    /// Whether archived chats stay archived when a new message arrives or is
+    /// sent; when not, a new message unarchives the chat here.
+    SetKeepChatsArchived(bool),
+    /// The machine woke up from sleep: a link open across it can still look
+    /// established while nothing arrives, so reconnect it now.
+    Resumed,
     /// Asks where to save a copy of an attachment, then copies it there.
     SaveAttachmentAs {
         source: std::path::PathBuf,
         name: String,
     },
     FetchBusinessProfile(ChatId),
-    /// Loads a page of album items for the in-app viewer.
-    LoadChatMedia {
+    /// The reader tried to open this message's attachment and its file is
+    /// gone: finds it again or lets it download again.
+    AttachmentMissing {
         chat: ChatId,
-        around: Option<String>,
+        message: String,
+        card: Option<usize>,
+        path: PathBuf,
     },
     /// Opens the log, or shows it in its folder, off the interface thread;
     /// only a failure reports back.
     OpenLog(PathBuf),
+    /// Shows a downloaded attachment in its folder off the interface thread.
+    ShowFileInFolder {
+        chat: ChatId,
+        message: String,
+        path: PathBuf,
+    },
+    /// Asks for one folder, then saves every named attachment into it.
+    SaveAttachments {
+        files: Vec<(std::path::PathBuf, String)>,
+    },
     /// Reads and decodes an image file off the UI thread for clipboard writing.
     PrepareClipboardImage(PathBuf),
     /// Deletes an imported pack directory.
@@ -555,11 +978,50 @@ pub enum Command {
         transparent: bool,
         emojis: Vec<String>,
         chat: Option<ChatId>,
+        quoting: Option<crate::model::ReplyTarget>,
     },
     /// Internal: a made sticker, and where it goes.
     StickerMade {
         result: Result<PathBuf, String>,
         chat: Option<ChatId>,
+        quoting: Option<crate::model::ReplyTarget>,
+    },
+    /// Builds a bounded pasted-picture preview away from the UI thread.
+    PreparePicturePreview {
+        target: crate::app::AttachmentId,
+        width: usize,
+        height: usize,
+        rgba: Arc<Vec<u8>>,
+    },
+    /// Internal: the bounded preview produced by a blocking worker.
+    PicturePreviewReady {
+        target: crate::app::AttachmentId,
+        image: Option<egui::ColorImage>,
+    },
+    /// Reads a staged picture's size, so the cropper can open on it.
+    InspectPicture {
+        target: crate::app::AttachmentId,
+        path: PathBuf,
+    },
+    /// Internal: the inspected picture's size, or why it could not be read.
+    PictureInspected {
+        target: crate::app::AttachmentId,
+        result: Result<(u32, u32), String>,
+    },
+    /// Turns and crops a staged picture, writing the result beside the media
+    /// cache so it can be sent in place of the original.
+    ApplyPictureEdit {
+        target: crate::app::AttachmentId,
+        source: crate::model::PictureSource,
+        width: u32,
+        height: u32,
+        crop: crate::model::PictureCrop,
+        turns: u8,
+    },
+    /// Internal: the edited picture, ready to replace the staged attachment.
+    PictureEdited {
+        target: crate::app::AttachmentId,
+        result: Result<PathBuf, String>,
     },
     /// Creates an empty local sticker pack under the given name.
     CreateStickerPack {
@@ -582,6 +1044,7 @@ pub enum Command {
     },
     /// Internal contact-save result.
     ContactSaved {
+        generation: u64,
         id: String,
         name: String,
         first_name: Option<String>,
@@ -589,6 +1052,7 @@ pub enum Command {
     },
     /// Checks a number, optionally saves it, and opens its chat.
     NewContact {
+        request: u64,
         phone: String,
         full_name: Option<String>,
         first_name: Option<String>,
@@ -596,22 +1060,34 @@ pub enum Command {
     },
     /// Internal number-lookup result.
     ContactChecked {
+        generation: u64,
+        request: u64,
         phone: String,
         full_name: Option<String>,
         first_name: Option<String>,
         to_phone: bool,
-        registered: bool,
+        /// The number WhatsApp has the account under, which can differ from `phone`; `None`
+        /// when the number is not on WhatsApp.
+        registered: Result<Option<String>, String>,
     },
     /// Downloads and sends a GIF as a short looping video.
     SendGif {
         chat: ChatId,
         gif: Gif,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
     },
     /// Searches GIPHY or lists trending results for an empty query.
     SearchGifs {
         query: String,
         key: String,
+        offset: usize,
+        request: u64,
+    },
+    /// Downloads one GIF result's animated preview when its tile shows.
+    FetchGifAnimation {
+        id: String,
+        url: String,
+        extension: String,
     },
     /// Loads recent and saved stickers for the picker.
     RecentStickers,
@@ -621,6 +1097,13 @@ pub enum Command {
         emoji: String,
     },
     SetArchived(ChatId, bool),
+    Archived {
+        chat: ChatId,
+        archived: bool,
+        at: i64,
+        request: u64,
+        result: Result<(), ()>,
+    },
     /// Leaves a group or channel. `archive` also hides the chat in Archived.
     LeaveGroup {
         chat: ChatId,
@@ -644,6 +1127,27 @@ pub enum Command {
         through: i64,
     },
     SetPinned(ChatId, bool),
+    /// Pins or unpins one message for everyone in the chat.
+    SetMessagePinned {
+        chat: ChatId,
+        message: String,
+        pinned: bool,
+    },
+    /// Result of a pin or unpin request.
+    MessagePinned {
+        chat: ChatId,
+        message: String,
+        pinned: bool,
+        /// When the click was made. An older answer cannot overwrite a newer one.
+        at: i64,
+        /// Which attempt this answer belongs to.
+        generation: u64,
+        /// The link the request was sent on: an answer that outlives a
+        /// logout must not write the next account's archive.
+        session: u64,
+        expires_at: i64,
+        result: Result<(), String>,
+    },
     /// Marks a chat as a favorite, or removes the mark, here and on the phone.
     SetFavorite(ChatId, bool),
     /// The phone answered a favorites list sent at `at` holding the queued
@@ -659,8 +1163,15 @@ pub enum Command {
     /// Unlinks this account and deletes its local folders.
     RemoveAccount,
     Reconnect,
+    /// Starts a fresh WhatsApp client over the same device store, for a link
+    /// the library ended for good (a spent QR-only pairing) and that a
+    /// reconnect therefore cannot revive.
+    Relink,
     /// Use this proxy setting and reconnect. Empty follows the environment.
     SetProxy(String),
+    /// The language of the worker's own words to the person: file dialog
+    /// titles and failure texts. A worker starts in it; this follows a change.
+    SetLocale(crate::i18n::Locale),
     /// Sets aside an unreadable archive and the linked session, then starts
     /// over with a new archive and a new link.
     StartOverArchive,
@@ -681,6 +1192,12 @@ pub enum Command {
         id: String,
         result: Result<PathBuf, String>,
     },
+    /// Internal motion-clip download result.
+    MotionDownloaded {
+        chat: ChatId,
+        id: String,
+        result: Result<PathBuf, String>,
+    },
     /// Internal recent-sticker download result.
     StickerFetched {
         hash: String,
@@ -691,11 +1208,16 @@ pub enum Command {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed.
+        changed: bool,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
         id: String,
         full: bool,
+        force: bool,
+        /// The failed attempt's number, which the retry counts.
+        attempt: u32,
     },
     /// Internal account about-text result.
     MeInfo {
@@ -704,19 +1226,50 @@ pub enum Command {
     /// Internal GIPHY result.
     GifResults {
         query: String,
-        results: Result<Vec<Gif>, GifError>,
+        offset: usize,
+        request: u64,
+        results: Result<GifPage, GifError>,
+    },
+    /// Internal GIF animated-preview result.
+    GifAnimated {
+        id: String,
+        path: Option<PathBuf>,
+    },
+    /// Measures this account's media cache for Settings, answered by
+    /// `Event::StorageStats` with the same `token`.
+    LoadStorageStats {
+        token: u64,
+    },
+    /// Deletes the files in this account's media cache, never the archive,
+    /// so attachments download again when viewed. Answered like
+    /// `LoadStorageStats`, with `cleared` set.
+    ClearMediaCache {
+        token: u64,
+    },
+    /// Internal: a measurement made off the runtime, after a clear when
+    /// `cleared`.
+    StorageMeasured {
+        stats: Option<StorageStats>,
+        token: u64,
+        cleared: bool,
     },
     /// Internal file-picker result.
     Picked {
         chat: ChatId,
         paths: Vec<PathBuf>,
+        documents: bool,
     },
     /// Internal uploaded attachment ready for archiving and sending.
     Outbound {
         chat: ChatId,
         row: Box<Message>,
         raw: Vec<u8>,
+        /// Its place in the chat's line, for an attachment that waits for the
+        /// one staged before it.
+        turn: Option<SendTurn>,
     },
+    /// Phone numbers a group's metadata named, as (privacy id, number).
+    LearnNumbers(Vec<(String, String)>),
     /// Internal send audience. The sender waits for it to be archived.
     GroupRecipients {
         chat: ChatId,
@@ -728,8 +1281,12 @@ pub enum Command {
     /// Internal group metadata result.
     GroupInfo {
         chat: ChatId,
+        /// Metadata request operation that produced this reply.
+        request_generation: u64,
         name: Option<String>,
-        description: Option<String>,
+        description: String,
+        /// Description notice generation when this metadata was requested.
+        description_generation: u64,
         participants: Vec<String>,
         read_only: bool,
         ephemeral_expiration: Option<u32>,
@@ -744,6 +1301,48 @@ pub enum Command {
         /// The chat's rename generation when this metadata was asked for. A
         /// snapshot older than a rename made here cannot restore the old name.
         subject_generation: u64,
+        /// The group's permissions and admins.
+        settings: crate::model::GroupSettings,
+        /// The chat's management generation when this metadata was asked
+        /// for. A snapshot older than a permission or member change made here
+        /// cannot undo it.
+        settings_generation: u64,
+    },
+    /// Refreshes WhatsApp Communities and their linked subgroups from WhatsApp.
+    RefreshCommunities,
+    /// Internal community hierarchy metadata learned from `fetch_metadata`.
+    GroupCommunityMeta {
+        chat: ChatId,
+        request_generation: u64,
+        parent_group_jid: Option<ChatId>,
+        is_parent_group: bool,
+        is_default_sub_group: bool,
+    },
+    /// Internal result of refreshing participating communities and their subgroups.
+    CommunitiesLoaded {
+        session: u64,
+        generation: u64,
+        /// Each participating community paired with whether its subgroup list
+        /// was fetched successfully (`false` preserves cached subgroups).
+        communities: Vec<(crate::model::CommunityInfo, bool)>,
+    },
+    /// Internal failure when participating communities could not be refreshed.
+    CommunitiesRefreshFailed {
+        session: u64,
+        generation: u64,
+        error: String,
+    },
+    /// Joins a subgroup inside a community.
+    JoinCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+    },
+    /// Internal result of joining a community subgroup.
+    JoinSubgroupResult {
+        session: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        result: Result<(), String>,
     },
     /// Internal pairing-code result.
     PairCode {
@@ -775,6 +1374,12 @@ pub enum Command {
     },
     /// Internal: followed channels and whether each is muted on the server.
     ChannelMutes(Vec<(String, bool)>),
+    /// Internal: every followed channel and the name the server gives it
+    /// (blank when it has none), from the query numbered `generation`.
+    ChannelNames {
+        generation: u64,
+        names: Vec<(String, String)>,
+    },
     /// Internal: the pictures of followed channels, or `None` when the list
     /// could not be read.
     ChannelPictures(Option<Vec<(ChatId, ChannelPicture)>>),
@@ -838,6 +1443,24 @@ pub enum Command {
 
 #[derive(Debug)]
 pub enum Event {
+    Blocklist {
+        state: crate::blocking::Blocklist,
+        error: Option<crate::blocking::Failure>,
+    },
+    /// Apply a privacy-id mapping together with its chat locks and blocklist.
+    BlocklistMapped {
+        from: ChatId,
+        to: ChatId,
+        chats: Vec<Chat>,
+        state: crate::blocking::Blocklist,
+    },
+    /// The phone's "Disable link previews", sent at start and on every change.
+    LinkPreviewsDisabled(bool),
+    /// What the page at `url` says about itself, or `None` when it said nothing.
+    LinkPreview {
+        url: String,
+        preview: Option<crate::model::ComposedPreview>,
+    },
     InteractiveReplyState {
         chat: ChatId,
         message: String,
@@ -846,6 +1469,13 @@ pub enum Event {
     PollCreated {
         chat: ChatId,
         error: Option<String>,
+    },
+    /// How many chats these messages may be forwarded to at once: one when
+    /// any of them was forwarded many times, as on WhatsApp.
+    ForwardLimit {
+        from_chat: ChatId,
+        messages: Vec<String>,
+        limit: usize,
     },
     PollVoted {
         chat: ChatId,
@@ -872,12 +1502,6 @@ pub enum Event {
         chat: ChatId,
         profile: Box<crate::model::BusinessProfile>,
     },
-    /// A page of album items for the in-app viewer.
-    ChatMedia {
-        chat: ChatId,
-        around: Option<String>,
-        items: Vec<MediaItem>,
-    },
     CrmData {
         columns: Vec<crate::model::CrmColumn>,
         deals: Vec<crate::model::CrmDeal>,
@@ -897,8 +1521,33 @@ pub enum Event {
     },
     ContactOriginUpdate(crate::model::ContactOrigin),
     ScheduledMessages(Vec<crate::archive::ScheduledMessage>),
+    /// Participating WhatsApp Communities and their linked subgroups.
+    Communities(Vec<crate::model::CommunityInfo>),
+    /// Failed attempt to refresh participating WhatsApp Communities.
+    CommunitiesRefreshFailed(String),
+    /// Outcome of joining a community subgroup.
+    SubgroupJoined {
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+    },
     /// Unsent text stored for each chat, sent once at startup.
     Drafts(Vec<(ChatId, String)>),
+    /// The starred messages of one chat, for the mark in the conversation.
+    Stars {
+        chat: ChatId,
+        ids: Vec<String>,
+    },
+    /// A star that changed in the archive: one the server accepted for a
+    /// click here (`local`), or one made on the phone or another device.
+    StarChanged {
+        chat: ChatId,
+        message: String,
+        starred: bool,
+        local: bool,
+    },
+    /// The starred messages, newest star first.
+    StarredList(Vec<crate::archive::Starred>),
     /// Messages in one chat matching a search, newest first, echoing the
     /// query and range asked for so a stale answer can be told apart.
     ChatHits {
@@ -911,7 +1560,35 @@ pub enum Event {
         /// the pane can say so instead of dropping them silently.
         truncated: bool,
     },
+    /// One chat's media, documents and links, newest first, for the info
+    /// panel, or why they could not be listed.
+    ChatShared {
+        request: u64,
+        result: Result<crate::model::ChatMedia, String>,
+    },
+    /// What the info panel lists for a chat changed in the archive: a
+    /// picture, a video, a document or a linked text was filed, imported,
+    /// edited, revoked or deleted, or the chat was cleared.
+    ChatSharedChanged(ChatId),
+    /// A page of a chat's photos and playable videos, oldest first, answering
+    /// `Command::LoadChatMedia` with the `around` it was asked with.
+    ChatMedia {
+        chat: ChatId,
+        around: Option<String>,
+        items: Vec<crate::model::MediaItem>,
+    },
     ChatUpdated(Box<Chat>),
+    /// Active pins of one chat, for the line under its header.
+    Pins {
+        chat: ChatId,
+        items: Vec<crate::archive::Pinned>,
+    },
+    /// A pin the server accepted, or refused, for one message.
+    PinChanged {
+        chat: ChatId,
+        message: String,
+        pinned: bool,
+    },
     /// Chat messages in ascending order. `older` prepends them; `complete`
     /// means the archive has no earlier rows.
     Messages {
@@ -920,16 +1597,45 @@ pub enum Event {
         older: bool,
         complete: bool,
     },
+    /// History toward a message (`Command::LoadUntil`) that could not be
+    /// read, and why. It ends the chat's wait for older history as an empty
+    /// older page does, and is one event so that the replied-message jump
+    /// waiting on it says this error alone, never "not found" before it.
+    HistoryUnavailable {
+        chat: ChatId,
+        error: String,
+    },
     MessageUpdated(Box<Message>),
-    /// Files selected for the composer.
+    ChatExportProgress {
+        request: u64,
+        counts: crate::archive::chat_export::Counts,
+    },
+    ChatExportFinished {
+        request: u64,
+        result: Result<Option<(PathBuf, crate::archive::chat_export::Counts)>, String>,
+    },
+    /// The account's media cache as measured, `None` when it could not be
+    /// read. `cleared` says the cache was just emptied, so files the
+    /// interface still points into it are gone.
+    StorageStats {
+        stats: Option<StorageStats>,
+        token: u64,
+        cleared: bool,
+    },
+    /// Files selected for the composer, to go as documents when `documents`.
     Picked {
         chat: ChatId,
         paths: Vec<PathBuf>,
+        documents: bool,
     },
-    /// Live incoming message for desktop notification.
+    /// Live incoming message, for desktop notification when `notify` and
+    /// for ending its sender's typing state either way.
     Incoming {
         chat: ChatId,
         message: Box<Message>,
+        /// Whether it should raise a notification: unread, and not replayed
+        /// during history sync.
+        notify: bool,
     },
     Contacts(Vec<Contact>),
     /// Message search results with their query, newest first.
@@ -940,7 +1646,7 @@ pub enum Event {
     Typing {
         chat: ChatId,
         sender: String,
-        composing: bool,
+        activity: Option<ChatActivity>,
     },
     Presence {
         id: String,
@@ -951,6 +1657,9 @@ pub enum Event {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed; a revalidation that keeps the
+        /// same bytes leaves the cached texture alone.
+        changed: bool,
     },
     MessageDeleted {
         chat: ChatId,
@@ -968,7 +1677,14 @@ pub enum Event {
     /// GIF search results or failure.
     Gifs {
         query: String,
-        results: Result<Vec<Gif>, GifError>,
+        offset: usize,
+        request: u64,
+        results: Result<GifPage, GifError>,
+    },
+    /// A GIF result's animated preview finished downloading.
+    GifAnimated {
+        id: String,
+        path: Option<PathBuf>,
     },
     /// A picture chosen for the sticker maker: its file, size, and whether it
     /// has see-through pixels.
@@ -977,6 +1693,22 @@ pub enum Event {
         width: u32,
         height: u32,
         transparent: bool,
+    },
+    /// Bounded preview pixels; only the UI uploads the texture.
+    PicturePreviewReady {
+        target: crate::app::AttachmentId,
+        image: Option<egui::ColorImage>,
+    },
+    /// A staged picture's size, so the cropper can open on it.
+    PictureInspected {
+        target: crate::app::AttachmentId,
+        result: Result<(u32, u32), String>,
+    },
+    /// An edited picture, ready to replace the staged attachment, or why it
+    /// could not be written.
+    PictureEdited {
+        target: crate::app::AttachmentId,
+        result: Result<PathBuf, String>,
     },
     /// A shared sticker pack, ready to view, with its publisher; or why it
     /// could not be opened.
@@ -996,14 +1728,44 @@ pub enum Event {
         message: String,
         result: Result<PathBuf, String>,
     },
+    /// How far an attachment download has got, for its ring.
+    DownloadProgress {
+        chat: ChatId,
+        message: String,
+        percent: u8,
+    },
+    /// How far a file being sent has gone out, for the strip above the
+    /// composer, and roughly how many seconds the rest takes. The first one,
+    /// at 0, comes before it is prepared.
+    UploadProgress {
+        id: u64,
+        gate: crate::model::UploadGate,
+        chat: ChatId,
+        name: String,
+        percent: u8,
+        seconds_left: Option<u32>,
+    },
+    /// The upload with this id is over, sent or not.
+    UploadEnded {
+        id: u64,
+    },
+    /// A motion photo's clip finished downloading, or failed.
+    Motion {
+        chat: ChatId,
+        message: String,
+        result: Result<PathBuf, String>,
+    },
     /// Link-time history sync state.
     Syncing(bool),
     /// Reported history-sync percentage.
     SyncProgress(u32),
     /// Phone-history result. `more` indicates whether another request may help.
+    /// `silent` marks a background page the reader did not ask for, which must
+    /// not count against the phone's answers.
     OlderFetched {
         chat: ChatId,
         more: bool,
+        silent: bool,
     },
     /// Whether account privacy disables direct-chat read receipts.
     ReceiptsPrivacy {
@@ -1052,10 +1814,83 @@ pub enum Event {
         code: String,
         result: Result<(ChatId, bool), String>,
     },
+    /// A picture picked for a group being created, staged as a JPEG.
+    NewGroupPicture(Result<std::path::PathBuf, String>),
+    /// A group's invite link, or why it could not be had.
+    GroupInviteLink {
+        chat: ChatId,
+        reset: bool,
+        result: Result<crate::group_admin::InviteLink, crate::group_admin::Failure>,
+    },
+    /// `Command::AddGroupMembers` finished.
+    GroupMembersAdded {
+        chat: ChatId,
+        result: Result<crate::group_admin::Added, crate::group_admin::Failure>,
+    },
+    /// `Command::SetGroupPermission` finished; on success the chat is
+    /// already updated.
+    GroupPermissionSaved {
+        chat: ChatId,
+        permission: crate::group_admin::Permission,
+        result: Result<(), crate::group_admin::Failure>,
+    },
+    /// `Command::ChangeGroupMember` finished.
+    GroupMemberChanged {
+        chat: ChatId,
+        member: ChatId,
+        change: crate::group_admin::MemberChange,
+        result: Result<(), crate::group_admin::Failure>,
+    },
+    /// `Command::CreateGroup` finished: the group is filed and can open.
+    GroupCreated {
+        request: u64,
+        result: Result<crate::new_group::Created, crate::new_group::CreateFailure>,
+    },
+    /// Number lookup failed without opening a chat.
+    ContactFailed {
+        request: u64,
+        error: String,
+    },
     /// Number lookup succeeded and its chat can open.
     ContactReady {
+        request: u64,
         id: String,
         name: Option<String>,
+    },
+    /// The current call changed state. The UI renders this and nothing else.
+    Call(Box<crate::calls::CallUpdate>),
+    /// A group call ZapFast cannot join while [`crate::calls::GROUP_CALLS_ENABLED`] is off:
+    /// ringing (`phase` is `Incoming`), so the window says who is calling and to answer on the
+    /// phone, or over, so that word is taken back. It never takes the call screen.
+    PhoneOnlyCall(Box<crate::calls::CallUpdate>),
+    /// The devices the call screen can offer.
+    CallDevices(Box<crate::calls::DeviceList>),
+    /// The account's call entries, newest first, for the Calls page.
+    CallLog(Vec<Message>),
+    /// The account's status updates, newest first, for the Updates page.
+    Statuses(Vec<StatusUpdate>),
+    /// Our status post `attempt` went out: its draft can go.
+    StatusPosted {
+        attempt: u64,
+    },
+    /// Posting a status failed; the draft stays to retry.
+    StatusFailed {
+        attempt: u64,
+        error: String,
+    },
+    /// The picture picked for a status post, under the pick that asked, or
+    /// none when the picker closed.
+    StatusImagePicked {
+        token: u64,
+        path: Option<PathBuf>,
+    },
+    /// One video frame for the call screen: our own preview, the peer's picture, or both.
+    CallVideo {
+        local: Option<Arc<egui::ColorImage>>,
+        remote: Option<Arc<egui::ColorImage>>,
+        /// Whose picture `remote` is on a group call, by chat id; `None` for the peer of a
+        /// one-to-one call.
+        from: Option<String>,
     },
     /// Informational toast message.
     Info(String),
@@ -1077,16 +1912,35 @@ pub enum Event {
     /// what was being sent so the user loses neither text nor a recording.
     SendRefused {
         chat: ChatId,
-        quoting: Option<String>,
+        quoting: Option<crate::model::ReplyTarget>,
         unsent: Unsent,
         reason: Refusal,
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,
+    ArchiveFailed {
+        archived: bool,
+        failure: ArchiveFailure,
+    },
     Error(String),
+    /// WhatsApp refused or replaced this account's connection. Shown like an
+    /// error, and taken back once the account is connected again.
+    ConnectionError(String),
+    /// The phone left the reader's request for older messages unanswered.
+    /// Shown like an error, and taken back by `PhoneAnswered`.
+    PhoneSilent(String),
+    /// The phone answered, or is no longer linked, after a `PhoneSilent`.
+    PhoneAnswered,
     /// A change to a group's name or photo went to WhatsApp (`saving`), or
     /// WhatsApp answered it.
     GroupSaving {
+        chat: ChatId,
+        saving: bool,
+    },
+    /// A disappearing-timer change went to WhatsApp (`saving`), or WhatsApp
+    /// answered it, for a direct chat or a group. The chat keeps its current
+    /// timer until the answer.
+    TimerSaving {
         chat: ChatId,
         saving: bool,
     },
@@ -1097,8 +1951,64 @@ pub enum Event {
 pub enum GroupEdit {
     /// The new subject.
     Name(String),
+    /// The new description, empty when removed.
+    Description(String),
     /// A new photo, or none.
     Picture { removed: bool },
+    /// The new disappearing-message duration in seconds; zero turns it off.
+    Timer(u32),
+}
+
+/// WhatsApp's answer to a group management command, read on the runtime and
+/// filed by the worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupAnswer {
+    Link {
+        reset: bool,
+        result: Result<crate::group_admin::InviteLink, crate::group_admin::Failure>,
+    },
+    Added(Result<Vec<MemberAnswer>, crate::group_admin::Failure>),
+    Permission {
+        permission: crate::group_admin::Permission,
+        members: bool,
+        result: Result<(), crate::group_admin::Failure>,
+    },
+    Member {
+        member: ChatId,
+        change: crate::group_admin::MemberChange,
+        result: Result<Vec<MemberAnswer>, crate::group_admin::Failure>,
+    },
+}
+
+/// What WhatsApp said about one person in a member change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberAnswer {
+    /// The person's canonical chat id.
+    pub id: ChatId,
+    /// WhatsApp's error code for them, such as "403"; `None` when accepted.
+    pub error: Option<String>,
+}
+
+/// A group WhatsApp created for `Command::CreateGroup`, read on the runtime
+/// and filed by the worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedGroup {
+    /// The group's canonical chat id.
+    pub chat: ChatId,
+    pub subject: String,
+    /// The members under canonical chat ids, ourselves included.
+    pub participants: Vec<String>,
+    /// Whether we are an admin, as the creator is.
+    pub admin: bool,
+    pub info_locked: bool,
+    pub read_only: bool,
+    /// Its permissions and admins.
+    pub settings: crate::model::GroupSettings,
+    /// When WhatsApp made it, in Unix seconds.
+    pub created_at: i64,
+    /// The people picked whom WhatsApp did not add. Empty when the members
+    /// could not be confirmed.
+    pub unadded: Vec<ChatId>,
 }
 
 /// Where a channel's picture lives on WhatsApp's media servers, as the
@@ -1112,15 +2022,27 @@ pub struct ChannelPicture {
     pub preview: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveFailure {
+    Offline,
+    Read,
+    Sync,
+    Write,
+}
+
 /// Why the worker refused a send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    Blocked,
     /// There is no WhatsApp connection.
     Offline,
     /// The message being replied to cannot be quoted, because its row or its
-    /// original protobuf is missing, unreadable, or deleted. Sending anyway
+    /// original protobuf is missing, unreadable, or deleted (a view-once
+    /// message is quoted from its row, without one). Sending anyway
     /// would deliver the reply without its quote.
     QuoteUnavailable,
+    /// View-once sends must be one photo, not a document or batch.
+    UnsupportedViewOnce,
 }
 
 /// The content of a refused send.
@@ -1128,15 +2050,23 @@ pub enum Refusal {
 pub enum Unsent {
     /// Composer text in wire form, with `@user` mention tokens.
     Text(String),
+    /// The spot a location was to send, so the dialog can come back with it.
+    Location {
+        latitude: f64,
+        longitude: f64,
+    },
     Voice(Vec<f32>),
     Files {
         paths: Vec<PathBuf>,
+        documents: bool,
+        view_once: bool,
         caption: Option<String>,
     },
     Image {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+        view_once: bool,
         caption: Option<String>,
     },
     Sticker,
@@ -1155,10 +2085,17 @@ pub struct Backend {
     offline: bool,
     #[cfg(any(test, feature = "demo"))]
     demo_commands: Option<std::sync::Mutex<Vec<Command>>>,
+    #[cfg(any(test, feature = "demo"))]
+    demo_events: Option<std::sync::mpsc::Sender<Event>>,
+    #[cfg(any(test, feature = "demo"))]
+    demo_waker: Waker,
 }
 
 impl Backend {
-    pub fn spawn(dirs: AccountDirs, waker: Waker) -> Self {
+    /// `locale` is the interface's language from the first moment: the worker
+    /// opens the archive and links before it reads its first command, and it
+    /// may have to say why that failed.
+    pub fn spawn(dirs: AccountDirs, locale: crate::i18n::Locale, waker: Waker) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1174,7 +2111,8 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, event_tx, worker_commands, command_rx, waker).await;
+                        worker::run(dirs, locale, event_tx, worker_commands, command_rx, waker)
+                            .await;
                     }
                 });
                 runtime.shutdown_timeout(Duration::from_secs(3));
@@ -1189,6 +2127,10 @@ impl Backend {
             offline: false,
             #[cfg(any(test, feature = "demo"))]
             demo_commands: None,
+            #[cfg(any(test, feature = "demo"))]
+            demo_events: None,
+            #[cfg(any(test, feature = "demo"))]
+            demo_waker: Waker::default(),
         }
     }
 
@@ -1205,6 +2147,10 @@ impl Backend {
                 offline: true,
                 #[cfg(any(test, feature = "demo"))]
                 demo_commands: None,
+                #[cfg(any(test, feature = "demo"))]
+                demo_events: Some(event_tx.clone()),
+                #[cfg(any(test, feature = "demo"))]
+                demo_waker: Waker::default(),
             },
             event_tx,
         )
@@ -1249,8 +2195,32 @@ impl Backend {
         self.offline
     }
 
+    /// Queue runtime work, or handle local preview work in an offline demo.
     pub fn send(&self, command: Command) {
         if self.offline && !matches!(command, Command::Shutdown) {
+            #[cfg(any(test, feature = "demo"))]
+            if let Command::PreparePicturePreview {
+                target,
+                width,
+                height,
+                rgba,
+            } = &command
+                && let Some(events) = &self.demo_events
+            {
+                let (target, width, height, rgba) = (*target, *width, *height, Arc::clone(rgba));
+                let events = events.clone();
+                let waker = self.demo_waker.clone();
+                // Offline demos use the same command/event boundary, without a WhatsApp runtime.
+                std::thread::Builder::new()
+                    .name("demo-picture-preview".into())
+                    .spawn(move || {
+                        let image = picture_edit::preview(width, height, &rgba);
+                        let _ = events.send(Event::PicturePreviewReady { target, image });
+                        waker.wake();
+                    })
+                    .ok();
+                return;
+            }
             #[cfg(any(test, feature = "demo"))]
             if let Some(commands) = &self.demo_commands {
                 commands
@@ -1261,6 +2231,12 @@ impl Backend {
             return;
         }
         let _ = self.commands.send(command);
+    }
+
+    /// Wake an offline demo when its local preview worker finishes.
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) fn attach_demo_window(&self, ctx: &egui::Context) {
+        self.demo_waker.attach(ctx);
     }
 
     /// Captures real UI commands for an offline demo's local responder.
@@ -1279,6 +2255,16 @@ impl Backend {
             })
     }
 
+    /// Delivers `event` to the window as the worker would, for an offline
+    /// demo playing the other side of a call.
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) fn deliver_demo_event(&self, event: Event) {
+        if let Some(events) = &self.demo_events {
+            let _ = events.send(event);
+            self.demo_waker.wake();
+        }
+    }
+
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
@@ -1289,11 +2275,38 @@ impl Backend {
         self.startup.take()
     }
 
-    pub fn shutdown(&mut self) {
+    /// Asks the runtime to stop, without waiting for it.
+    pub fn request_shutdown(&mut self) {
         self.startup.take();
         self.send(Command::Shutdown);
+    }
+
+    /// Stops the runtime and waits for it, however long that takes, as
+    /// removing an account must before deleting its files.
+    pub fn shutdown(&mut self) {
+        self.request_shutdown();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+
+    /// Waits for a runtime asked to stop until `deadline`, and leaves it to
+    /// end with the process after that. Quitting must not hang on archive
+    /// work: the window is gone, and the tray's Show did nothing for as long
+    /// as the first sync took (#839). The archive is SQLite, so writes cut
+    /// short roll back. False when the runtime was still running.
+    pub fn wait_for_shutdown(&mut self, deadline: Instant) -> bool {
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                log::warn!("the backend was still busy when ZapFast quit");
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = thread.join();
+        true
     }
 }

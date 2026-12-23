@@ -28,7 +28,7 @@ impl Default for FormState {
 
 pub fn manager(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let form_id = egui::Id::new("text_attribution_rule_form");
+    let form_id = egui::Id::unique("text_attribution_rule_form");
     let mut form: FormState = ui
         .ctx()
         .data_mut(|d| d.get_temp(form_id))

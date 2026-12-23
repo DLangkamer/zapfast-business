@@ -22,6 +22,8 @@
       systems = [
         "aarch64-linux"
         "x86_64-linux"
+        # Nixpkgs unstable no longer supports x86_64-darwin.
+        "aarch64-darwin"
       ];
       forAllSystems =
         f:
@@ -36,43 +38,65 @@
         );
     in
     {
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          packages = with pkgs; [
-            (rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-            rust-analyzer
-            pkg-config
-            cmake
-            perl
-            alsa-lib
-            libxkbcommon
-            wayland
-            libGL
-            libx11
-            libxcursor
-            libxi
-            libxrandr
-          ];
-          # The GUI dlopens its Wayland, X11 and GL libraries at run time.
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
-            with pkgs;
-            [
-              libxkbcommon
-              wayland
-              libGL
-              libx11
-              libxcursor
-              libxi
-              libxrandr
-            ]
+      devShells = forAllSystems (
+        pkgs:
+        let
+          inherit (pkgs.stdenv.hostPlatform) isLinux;
+        in
+        {
+          default = pkgs.mkShell (
+            {
+              packages =
+                with pkgs;
+                [
+                  (rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+                  rust-analyzer
+                  pkg-config
+                  cmake
+                  perl
+                ]
+                # On macOS the app links the system frameworks instead.
+                ++ lib.optionals isLinux [
+                  alsa-lib
+                  pipewire
+                  # The PipeWire output's bindings are made by bindgen,
+                  # which needs libclang.
+                  rustPlatform.bindgenHook
+                  libxkbcommon
+                  wayland
+                  libGL
+                  libx11
+                  libxcursor
+                  libxi
+                  libxrandr
+                ];
+              ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
+            }
+            // pkgs.lib.optionalAttrs isLinux {
+              # The GUI dlopens its Wayland, X11, GL and D-Bus libraries at run
+              # time.
+              LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
+                with pkgs;
+                [
+                  libxkbcommon
+                  wayland
+                  libGL
+                  libx11
+                  libxcursor
+                  libxi
+                  libxrandr
+                  dbus
+                ]
+              );
+            }
           );
-          ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
-        };
-      });
+        }
+      );
 
       packages = forAllSystems (
         pkgs:
         let
+          inherit (pkgs.stdenv.hostPlatform) isLinux isDarwin;
           toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
           rustPlatform = pkgs.makeRustPlatform {
             cargo = toolchain;
@@ -86,6 +110,9 @@
             libxcursor
             libxi
             libxrandr
+            # rfd's XDG desktop portal backend dlopens libdbus-1.so for file
+            # pickers. Without it they fall back to zenity and fail.
+            dbus
           ];
           zapfast = rustPlatform.buildRustPackage rec {
             pname = "zapfast";
@@ -100,48 +127,105 @@
               allowBuiltinFetchGit = true;
             };
 
-            nativeBuildInputs = with pkgs; [
-              pkg-config
-              cmake
-              perl
-              makeWrapper
-            ];
-            buildInputs = with pkgs; [
-              alsa-lib
-              libGL
-              libx11
-            ];
+            nativeBuildInputs =
+              with pkgs;
+              [
+                pkg-config
+                cmake
+                perl
+                makeWrapper
+              ]
+              # bindgen, for the PipeWire output's bindings, needs libclang.
+              ++ lib.optionals isLinux [
+                removeReferencesTo
+                rustPlatform.bindgenHook
+              ]
+              # Sandboxed stand-ins for iconutil and codesign in bundle.sh.
+              ++ lib.optionals isDarwin [
+                icnsify
+                rcodesign
+              ];
+            # On macOS the app links the system frameworks instead.
+            buildInputs = pkgs.lib.optionals isLinux (
+              with pkgs;
+              [
+                alsa-lib
+                pipewire
+                libGL
+                libx11
+              ]
+            );
+            # reqwest 0.13's verifier loads the system's CA certificates when a
+            # client is built, and the build sandbox has none, so the updater's
+            # test needs cacert's (its setup hook sets SSL_CERT_FILE).
+            nativeCheckInputs = [ pkgs.cacert ];
             ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
 
-            # The GUI dlopens its Wayland, X11 and GL libraries at run time.
-            postFixup = ''
-              if [ -f $out/bin/zapfast-business ]; then
+            # Newer nixpkgs' cargoSetupHook (NixOS/nixpkgs#537108) sets
+            # OPENSSL_NO_VENDOR and LIBSQLITE3_SYS_USE_PKG_CONFIG, which would
+            # make rusqlite look for a system SQLCipher and OpenSSL instead of
+            # building its bundled SQLCipher with vendored OpenSSL.
+            dontCargoUseSystemLibs = true;
+
+            # The vendored OpenSSL (through rusqlite's bundled SQLCipher) embeds
+            # its build line, compiler path included, in the binary. The app
+            # never runs it, but the text alone would keep the whole compiler
+            # (about 280 MiB) in the runtime closure. Fail the build if a
+            # reference survives.
+            disallowedReferences = pkgs.lib.optionals isLinux [ pkgs.stdenv.cc ];
+
+            postFixup =
+              # The GUI dlopens its Wayland, X11, GL and D-Bus libraries at run
+              # time.
+              pkgs.lib.optionalString isLinux ''
+                find $out/bin -type f -exec remove-references-to -t ${pkgs.stdenv.cc} {} +
                 wrapProgram $out/bin/zapfast-business \
                   --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
-                ln -sf $out/bin/zapfast-business $out/bin/zapfast
-              elif [ -f $out/bin/zapfast ]; then
-                wrapProgram $out/bin/zapfast \
-                  --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
-              fi
-            '';
+              ''
+              # Sign after the strip hook, which would invalidate the signature.
+              # The entitlement allows microphone access for voice messages.
+              + pkgs.lib.optionalString isDarwin ''
+                rcodesign sign \
+                  --entitlements-xml-file packaging/macos/entitlements.plist \
+                  $out/Applications/ZapFast.app
+              '';
 
-            postInstall = ''
-              install -Dm644 packaging/applications/zapfast.desktop \
-                $out/share/applications/zapfast.desktop
-              install -Dm644 packaging/icons/zapfast.svg \
-                $out/share/icons/hicolor/scalable/apps/zapfast.svg
-              install -Dm644 contrib/omarchy/zapfast.json.tpl \
-                $out/share/zapfast/omarchy/zapfast.json.tpl
-              install -Dm755 contrib/omarchy/zapfast-theme \
-                $out/share/zapfast/omarchy/zapfast-theme
-            '';
+            postInstall =
+              pkgs.lib.optionalString isLinux ''
+                install -Dm644 packaging/applications/zapfast.desktop \
+                  $out/share/applications/zapfast.desktop
+                install -Dm644 packaging/icons/zapfast.svg \
+                  $out/share/icons/hicolor/scalable/apps/zapfast.svg
+                install -Dm644 contrib/omarchy/zapfast.json.tpl \
+                  $out/share/zapfast/omarchy/zapfast.json.tpl
+                install -Dm755 contrib/omarchy/zapfast-theme \
+                  $out/share/zapfast/omarchy/zapfast-theme
+              ''
+              # Mirrors packaging/macos/bundle.sh: ZapFast.app around the built
+              # binary, with the version stripped of any prerelease suffix.
+              + pkgs.lib.optionalString isDarwin ''
+                app=$out/Applications/ZapFast.app
+                mkdir -p $app/Contents/MacOS $app/Contents/Resources
+                mv $out/bin/zapfast-business $app/Contents/MacOS/zapfast
+                chmod 755 $app/Contents/MacOS/zapfast
+                # The command runs the bundled executable, so macOS applies the
+                # bundle's Info.plist and entitlements, and start at login
+                # records the bundled path.
+                makeWrapper $app/Contents/MacOS/zapfast $out/bin/zapfast-business
+                sed "s/__VERSION__/''${version%%-*}/g" packaging/macos/Info.plist \
+                  > $app/Contents/Info.plist
+                icnsify packaging/macos/icon-1024.png \
+                  --output $app/Contents/Resources/zapfast.icns
+              '';
 
             meta = {
               description = "Fast native WhatsApp client";
               homepage = "https://zapfast.rocks";
               license = with pkgs.lib.licenses; [ mit gpl2Only ];
               mainProgram = "zapfast-business";
-              platforms = pkgs.lib.platforms.linux;
+              # The flake publishes only aarch64-darwin. Older nixpkgs, for
+              # example through follows, still list x86_64-darwin.
+              platforms = pkgs.lib.platforms.linux ++ [ "aarch64-darwin" ];
             };
           };
         in
@@ -150,6 +234,11 @@
           inherit zapfast;
         }
       );
+
+      homeManagerModules = {
+        default = self.homeManagerModules.zapfast;
+        zapfast = import ./nix/home-manager.nix self;
+      };
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
     };

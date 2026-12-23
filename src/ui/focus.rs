@@ -1,14 +1,22 @@
-//! Deliberate Tab navigation for the main chat view. Message content and chat
-//! rows remain pointer/accessibility targets, not stops in the primary cycle.
+//! Deliberate Tab navigation for the main chat view. Message text and chat rows
+//! remain pointer/accessibility targets; phone links join the primary cycle, and
+//! the message list as a whole is one stop.
 
 use egui::{Context, FocusDirection, Id, Response};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stop {
     Composer,
+    ViewOnce,
     Send,
     Attach,
     Emoji,
+    /// Staged-file review: the file strip and its controls.
+    ReviewFile(usize),
+    ReviewRemove(usize),
+    ReviewAdd,
+    ReviewEdit,
+    ReviewClose,
     PhoneLink(u32),
     /// The chat header's Search, then the search pane's controls in reading
     /// order. The arrows walk its results from the field.
@@ -17,27 +25,47 @@ pub enum Stop {
     ChatSearchDate,
     ChatSearchField,
     ChatSearchDay,
-    Back,
-    Profile,
-    Sidebar,
-    NewChat,
+    /// The info panel's close or back button, then its buttons and tabs
+    /// in reading order. Its members, pictures, documents and links are
+    /// pointer and accessibility targets, like chat rows.
+    InfoClose,
+    InfoControl(u8),
+    /// The open chat's message list: one stop, the arrows walk its messages.
+    Messages,
+    /// The rail on the left, top to bottom, then the list header's Back
+    /// and buttons. Show the chat list takes the rail's top while the
+    /// list is hidden, and keeps Hide the chat list's place in the order.
     Chats,
     Calls,
+    Updates,
+    Communities,
     Crm,
+    AllUnread,
     Starred,
+    Archived,
+    Locked,
     Settings,
+    Profile,
+    Back,
+    NewChat,
+    Sidebar,
     Search,
+    /// The first chip, All, on the chat list and on the Calls page.
     All,
+    /// The Calls page's Missed chip.
+    Missed,
     Unread,
     Private,
     Favorites,
     Groups,
     Channels,
-    Archived,
-    Locked,
     /// One chip in the label row, by its position among the labels.
     Label(u8),
     ManageLabels,
+    /// Interactive controls inside the Communities list and overview pane.
+    CommunityBack,
+    CommunityList(u16),
+    CommunityOverview(u16),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +82,7 @@ struct Order {
 }
 
 fn order_id() -> Id {
-    Id::new("main-chat-tab-order")
+    Id::unique("main-chat-tab-order")
 }
 
 /// Attach a semantic position to an enabled main-view control. Using the real
@@ -106,6 +134,33 @@ pub(crate) fn control(ctx: &Context, stop: Stop) -> Option<Id> {
         .controls
         .into_iter()
         .find_map(|(known, id)| (known == stop).then_some(id))
+}
+
+/// Remembers an icon button by its tooltip, so a scripted demo can find a
+/// button that paints no text where it was last drawn.
+#[cfg(any(test, feature = "demo"))]
+pub(crate) fn name_button(ctx: &Context, tooltip: &str, id: Id) {
+    if tooltip.is_empty() {
+        return;
+    }
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<std::collections::HashMap<String, Id>>(buttons_id())
+            .insert(tooltip.to_owned(), id);
+    });
+}
+
+/// The icon button last drawn with `tooltip`, if any.
+#[cfg(any(test, feature = "demo"))]
+pub(crate) fn named_button(ctx: &Context, tooltip: &str) -> Option<Id> {
+    ctx.data(|data| {
+        data.get_temp::<std::collections::HashMap<String, Id>>(buttons_id())
+            .and_then(|buttons| buttons.get(tooltip).copied())
+    })
+}
+
+#[cfg(any(test, feature = "demo"))]
+fn buttons_id() -> Id {
+    Id::unique("demo-icon-buttons")
 }
 
 /// Intercept Tab before any widgets are registered. Merely consuming the key
@@ -230,14 +285,14 @@ mod tests {
     #[test]
     fn navigation_wraps_and_skips_missing_controls_in_both_directions() {
         let controls = [Stop::Composer, Stop::Send, Stop::Search]
-            .map(|stop| (stop, Id::new(format!("{stop:?}"))));
+            .map(|stop| (stop, Id::unique(format!("{stop:?}"))));
         for (from, steps, expected) in [
             (Some(Stop::Composer), 1, 1),
             (Some(Stop::Search), 1, 0),
             (Some(Stop::Composer), -1, 2),
             (Some(Stop::Attach), 1, 2),
             (Some(Stop::Attach), -1, 1),
-            (Some(Stop::Locked), 1, 0),
+            (Some(Stop::Channels), 1, 0),
             (None, 1, 0),
             (None, -1, 2),
             (Some(Stop::Composer), 5, 2),

@@ -24,12 +24,17 @@ const MAX_WIDTH: f32 = 520.0;
 /// The narrowest conversation a docked pane leaves beside it. Below this the
 /// pane lies over the conversation instead of squeezing it.
 const CONVERSATION_MIN: f32 = 360.0;
+/// The info panel always takes a column of its own outside the narrow
+/// window mode, so it may be narrower than the search pane, and the
+/// conversation beside it too.
+pub(super) const INFO_MIN: f32 = 260.0;
+pub(super) const INFO_CONVERSATION_MIN: f32 = 280.0;
 const ROW_HEIGHT: f32 = 60.0;
 /// Characters of context kept before a match deep in a long line.
 const LEAD: usize = 18;
 
 fn field_id() -> egui::Id {
-    egui::Id::new("chat-message-search")
+    egui::Id::unique("chat-message-search")
 }
 
 /// Docks the pane when there is room, before the conversation is laid out.
@@ -39,14 +44,70 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) -> Option<Rect> {
     if !app.chat_search_visible() {
         return None;
     }
+    let wanted = app.settings.search_pane_width;
+    match dock(app, ui, "chat-search-pane", wanted, |app, ui| {
+        search(app, ui, false)
+    }) {
+        Docking::Docked { width, wanted } => {
+            // Only a drag moves the edge off the width asked for.
+            if (width - wanted).abs() > 1.0 {
+                app.settings.search_pane_width = width;
+                app.actions.push(Action::SettingsChanged);
+            }
+            None
+        }
+        Docking::Overlay(region) => Some(region),
+    }
+}
+
+/// The pane over the right of a conversation too narrow to share.
+pub fn show_overlay(app: &mut App, ctx: &egui::Context, region: Rect) {
+    let width = app.settings.search_pane_width.clamp(MIN_WIDTH, MAX_WIDTH);
+    overlay(app, ctx, "chat-search-overlay", width, region, |app, ui| {
+        search(app, ui, true)
+    });
+}
+
+/// Where [`dock`] put a pane: docked at the right, at the width it took
+/// and the width it was asked for, or left for an overlay over `region`.
+pub(super) enum Docking {
+    Docked { width: f32, wanted: f32 },
+    Overlay(Rect),
+}
+
+/// Docks a right-hand pane beside the conversation when the window has room
+/// for both, drawing `contents` in it. The info panel shares this with the
+/// search pane, so the two dock and float the same way.
+pub(super) fn dock(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: &str,
+    wanted: f32,
+    contents: impl FnOnce(&mut App, &mut egui::Ui),
+) -> Docking {
     let region = ui.available_rect_before_wrap();
     if region.width() < MIN_WIDTH + CONVERSATION_MIN {
-        return Some(region);
+        return Docking::Overlay(region);
     }
+    docked(app, ui, id, wanted, MIN_WIDTH, CONVERSATION_MIN, contents)
+}
+
+/// Docks a right-hand pane whatever the room, narrowing the conversation
+/// down to `conversation_min` and the pane down to `min`.
+pub(super) fn docked(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: &str,
+    wanted: f32,
+    min: f32,
+    conversation_min: f32,
+    contents: impl FnOnce(&mut App, &mut egui::Ui),
+) -> Docking {
+    let region = ui.available_rect_before_wrap();
     let palette = app.palette;
-    let max = (region.width() - CONVERSATION_MIN).clamp(MIN_WIDTH, MAX_WIDTH);
-    let wanted = app.settings.search_pane_width.clamp(MIN_WIDTH, max);
-    let id = egui::Id::new("chat-search-pane");
+    let max = (region.width() - conversation_min).clamp(min, MAX_WIDTH);
+    let wanted = wanted.clamp(min, max);
+    let id = egui::Id::unique(id);
     // egui would remember a width a narrow window squeezed; the saved width
     // is the reader's, so it comes back when the window widens again.
     ui.ctx()
@@ -54,35 +115,38 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) -> Option<Rect> {
     let response = egui::Panel::right(id)
         .resizable(true)
         .default_size(wanted)
-        .size_range(MIN_WIDTH..=max)
+        .size_range(min..=max)
         .show_separator_line(false)
         .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
-        .show(ui, |ui| search(app, ui, false));
+        .show(ui, |ui| contents(app, ui));
     let rect = response.response.rect;
     ui.painter().vline(
         rect.left(),
         rect.y_range(),
         Stroke::new(1.0, palette.outline),
     );
-    // Only a drag moves the edge off the width asked for.
-    if (rect.width() - wanted).abs() > 1.0 {
-        app.settings.search_pane_width = rect.width();
-        app.actions.push(Action::SettingsChanged);
+    Docking::Docked {
+        width: rect.width(),
+        wanted,
     }
-    None
 }
 
-/// The pane over the right of a conversation too narrow to share.
-pub fn show_overlay(app: &mut App, ctx: &egui::Context, region: Rect) {
+/// A pane over the right of a conversation too narrow to share.
+pub(super) fn overlay(
+    app: &mut App,
+    ctx: &egui::Context,
+    id: &str,
+    width: f32,
+    region: Rect,
+    contents: impl FnOnce(&mut App, &mut egui::Ui),
+) {
     let palette = app.palette;
-    let width = app
-        .settings
-        .search_pane_width
-        .clamp(MIN_WIDTH, MAX_WIDTH)
-        .min(region.width());
+    let width = width.max(MIN_WIDTH).min(region.width());
     let rect = Rect::from_min_max(pos2(region.right() - width, region.top()), region.max);
-    egui::Area::new(egui::Id::new("chat-search-overlay"))
-        .order(egui::Order::Middle)
+    // Above the conversation's header too, which a vibrant window draws on
+    // a layer of its own over the messages, so the header keeps its glass.
+    egui::Area::new(egui::Id::unique(id))
+        .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .constrain(false)
         .show(ctx, |ui| {
@@ -98,7 +162,7 @@ pub fn show_overlay(app: &mut App, ctx: &egui::Context, region: Rect) {
                 .show(ui, |ui| {
                     ui.set_min_size(rect.size());
                     ui.set_max_size(rect.size());
-                    search(app, ui, true);
+                    contents(app, ui);
                 });
             ui.painter().vline(
                 rect.left(),
@@ -106,6 +170,31 @@ pub fn show_overlay(app: &mut App, ctx: &egui::Context, region: Rect) {
                 Stroke::new(1.0, palette.outline),
             );
         });
+}
+
+/// What a pane's header row needs beside the caption buttons ZapFast draws:
+/// its close button and title.
+const HEADER_MIN_CONTENT: f32 = 240.0;
+
+/// The top of a pane's header, inside its frame of `margin`: at the window's
+/// top-right corner it drags the window and keeps clear of the caption
+/// buttons ZapFast draws, moving the header's row under them when the pane
+/// is too narrow to share it. Call it before the row, which leaves the
+/// returned room at its left (a narrow window's page over the chat reaches
+/// both corners).
+pub(super) fn caption_header(ui: &mut egui::Ui, margin: Vec2) -> super::CaptionRoom {
+    let rect = ui.max_rect();
+    let room = super::caption_room(ui.ctx(), rect, HEADER_MIN_CONTENT);
+    let top = Rect::from_min_max(
+        rect.min - margin,
+        pos2(
+            rect.right() + margin.x,
+            rect.top() + room.top + 32.0 + margin.y,
+        ),
+    );
+    super::caption_drag(ui, top);
+    ui.add_space(room.top);
+    room
 }
 
 /// The pane's contents. Over a narrow conversation (`overlay`) a picked
@@ -116,10 +205,18 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
     let (scroll_to, mut picked) = keyboard(app, ui);
     let mut calendar_button = Rect::NOTHING;
     Frame::new()
-        .inner_margin(Margin::symmetric(14, 10))
+        .inner_margin(Margin {
+            left: 14,
+            right: 14,
+            top: 8,
+            bottom: 10,
+        })
         .show(ui, |ui| {
+            let room = caption_header(ui, vec2(14.0, 8.0));
+            // The title's row is the chat header's, so the two titles line up.
             ui.horizontal(|ui| {
-                ui.set_min_height(32.0);
+                ui.set_min_height(super::conversation::HEADER_ROW);
+                ui.add_space(room.left);
                 let close = crate::i18n::gettext(app.locale, "Close search");
                 if theme::icon_button(ui, Icon::X, 18.0, palette.secondary, palette.text, &close)
                     .tab_stop(Stop::ChatSearchClose)
@@ -135,7 +232,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                     palette.text,
                 );
             });
-            ui.add_space(10.0);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.set_min_height(36.0);
                 let calendar = theme::icon_button(
@@ -163,6 +260,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                 let mut text = app.chat_search.clone();
                 let response = widgets::search_field(
                     ui,
+                    app.locale,
                     &palette,
                     field_id(),
                     &mut text,
@@ -329,7 +427,7 @@ fn day_chip(app: &mut App, ui: &mut egui::Ui, palette: &Palette, day: Date) {
         let change = crate::i18n::gettext(app.locale, "Filter by date");
         chip.widget_info(|| {
             egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
+                egui::Role::Button,
                 true,
                 format!("{change}: {}", util::long_date(app.locale, day)),
             )
@@ -353,7 +451,7 @@ fn day_chip(app: &mut App, ui: &mut egui::Ui, palette: &Palette, day: Date) {
 
 /// The day filter floats under its icon and closes on a click elsewhere.
 fn calendar_popup(app: &mut App, ui: &egui::Ui, palette: &Palette, button: Rect) {
-    let id = egui::Id::new("chat-search-calendar");
+    let id = egui::Id::unique("chat-search-calendar");
     let width = CELL * 7.0 + 24.0;
     let screen = ui.ctx().content_rect();
     let x = button
@@ -468,7 +566,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         let future = date > today;
         let response = ui.interact(
             cell,
-            egui::Id::new(("chat-search-day", month.year(), month.month(), day)),
+            egui::Id::unique(("chat-search-day", month.year(), month.month(), day)),
             if future {
                 Sense::hover()
             } else {
@@ -482,7 +580,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         theme::focus_outline(ui, response.id, cell.shrink(1.0), CELL / 2.0);
         let label = util::long_date(app.locale, date);
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, !future, selected, &label)
+            egui::WidgetInfo::selected(egui::Role::Button, !future, selected, &label)
         });
         let radius = CELL / 2.0 - 1.0;
         if selected {
@@ -538,6 +636,13 @@ fn month_step(month: Date, direction: i32) -> Date {
     Date::new(year, number, 1).unwrap_or(month)
 }
 
+/// Where a search result's row keeps its widget id, by its message, for
+/// scripted demos.
+#[cfg(any(test, feature = "demo"))]
+pub(crate) fn hit_row_id(message: &str) -> egui::Id {
+    egui::Id::unique(("chat-search-hit", message))
+}
+
 /// One result: when it was said, and the line that matched, with who said
 /// it in a group. Returns whether it was clicked.
 fn hit_row(
@@ -551,6 +656,9 @@ fn hit_row(
     let palette = app.palette;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    #[cfg(any(test, feature = "demo"))]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(hit_row_id(&hit.id), response.id));
     if scroll_to {
         response.scroll_to_me(None);
     }
@@ -560,7 +668,9 @@ fn hit_row(
     // The preview comes from the line the query matched: the archive searches
     // the whole text, so a hit on a later line would otherwise preview a first
     // line the query is nowhere in.
-    let line = hit.text_matching(query).unwrap_or_else(|| hit.summary());
+    let line = hit
+        .text_matching(query)
+        .unwrap_or_else(|| hit.summary_in(app.locale));
     let line = app.preview_line(&line, hit);
     let (snippet, found) = snippet(&line, query);
     let who = if hit.from_me {
@@ -582,7 +692,7 @@ fn hit_row(
             Some(who) => format!("{stamp}, {who}: {line}"),
             None => format!("{stamp}, {line}"),
         };
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, text)
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
     });
     if ui.is_rect_visible(rect) {
         // Highlighted like a chat-list row; the cards keep hits apart, so
@@ -666,27 +776,45 @@ fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
     (format!("…{kept}"), Some(found))
 }
 
-/// Where `needle` first appears in `text`, compared in lower case, as a
-/// byte range of `text`. Lowercasing can change a letter's length, so the
-/// comparison walks `text` instead of searching a lowercased copy.
+/// Where `needle` first appears in `text`, ignoring case and accents as
+/// `util::search_key` does, as a byte range of `text`. Folding can change a
+/// letter's length, so `text` is folded once, letter by letter, remembering
+/// where each folded byte came from: ß compares as ss, so "WEISS" finds
+/// "Weiß", and "voce" finds "Você". Accents written as separate marks stay
+/// inside the range.
 fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
-    let needle = needle.trim().to_lowercase();
+    // Trimmed after folding too: a query that starts with a lone accent folds
+    // to one that starts with a space, which would start the match on it.
+    let needle = crate::util::search_key(needle.trim());
+    let needle = needle.trim();
     if needle.is_empty() {
         return None;
     }
-    for (start, _) in text.char_indices() {
-        let mut lowered = String::new();
-        for (offset, letter) in text[start..].char_indices() {
-            lowered.extend(letter.to_lowercase());
-            if !needle.starts_with(&lowered) {
-                break;
-            }
-            if lowered.len() == needle.len() {
-                return Some(start..start + offset + letter.len_utf8());
-            }
+    let mut folded = String::with_capacity(text.len());
+    // For each byte of `folded`, where its letter starts in `text`.
+    let mut origin = Vec::with_capacity(text.len());
+    for (at, letter) in text.char_indices() {
+        if letter.is_ascii() {
+            folded.push(letter.to_ascii_lowercase());
+        } else {
+            folded.push_str(&crate::util::search_key(letter.encode_utf8(&mut [0; 4])));
         }
+        origin.resize(folded.len(), at);
     }
-    None
+    // A match can begin or end inside a letter that folds to several, such as
+    // the second s of a ß: "se" in "Straße", "weis" in "Weiß".
+    let found = folded.find(needle)?;
+    let after = found + needle.len();
+    let last = origin[after - 1];
+    let last_end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+    // Letters that fold to nothing, such as separate marks, belong to the
+    // letter before them, so the range runs to the next letter that does not.
+    let end = origin[after..]
+        .iter()
+        .copied()
+        .find(|&next| next >= last_end)
+        .unwrap_or(text.len());
+    Some(origin[found]..end)
 }
 
 /// One line of preview with the match in bold, colour emoji, and
@@ -746,12 +874,39 @@ mod tests {
     fn a_match_is_found_whatever_its_case_and_letters() {
         assert_eq!(find_ignoring_case("The Engine room", "engine"), Some(4..10));
         assert_eq!(find_ignoring_case("ÜBER alles", "über"), Some(0..5));
+        assert_eq!(find_ignoring_case("Herr Weiß", "WEISS"), Some(5..10));
+        assert_eq!(find_ignoring_case("Weiß", "weis"), Some(0..5));
+        assert_eq!(find_ignoring_case("Straße", "se"), Some(4..7));
+        assert_eq!(find_ignoring_case("STRASSE", "straße"), Some(0..7));
         // "İ" lowercases to two characters; the range still covers the
         // original letter.
         assert_eq!(find_ignoring_case("İstanbul", "i\u{307}s"), Some(0..3));
         assert_eq!(find_ignoring_case("مرحبا بالعالم", "بالعالم"), Some(11..25));
         assert_eq!(find_ignoring_case("nothing here", "engine"), None);
         assert_eq!(find_ignoring_case("anything", "  "), None);
+    }
+
+    #[test]
+    fn a_match_is_found_whatever_its_accents() {
+        assert_eq!(find_ignoring_case("Você vem?", "voce"), Some(0..5));
+        assert_eq!(find_ignoring_case("na AÇÃO de hoje", "acao"), Some(3..9));
+        assert_eq!(find_ignoring_case("um cafe", "café"), Some(3..7));
+        // An accent written as its own mark stays with its letter.
+        assert_eq!(find_ignoring_case("Cafe\u{301} aberto", "cafe"), Some(0..6));
+        assert_eq!(find_ignoring_case("Ñandú", "nandu"), Some(0..7));
+        // A lone accent finds nothing rather than every letter.
+        assert_eq!(find_ignoring_case("Você", "\u{301}"), None);
+        // A query that starts with one does not start the match on a space.
+        assert_eq!(
+            find_ignoring_case("The Engine room", "\u{301} engine"),
+            Some(4..10)
+        );
+    }
+
+    #[test]
+    fn a_query_starting_with_a_lone_accent_previews_like_one_without() {
+        let line = "We talked for a very long time about everything before the engine failed";
+        assert_eq!(snippet(line, "\u{301} engine"), snippet(line, "engine"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Dynamic template variables for messages, canned quick replies, and bulk dispatches.
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 /// Contact information context used to substitute dynamic variables in templates.
 #[derive(Clone, Debug, Default)]
@@ -26,7 +26,7 @@ impl<'a> ContactContext<'a> {
 
 /// Resolves greeting ("Bom dia", "Boa tarde", "Boa noite") based on current local time.
 pub fn greeting_now() -> &'static str {
-    greeting_for_hour(Zoned::now().hour())
+    greeting_for_hour(ZonedDateTime::now().hour())
 }
 
 /// Returns greeting for an hour (0..=23).
@@ -42,19 +42,19 @@ pub fn greeting_for_hour(hour: i8) -> &'static str {
 
 /// Returns the formatted date string "DD/MM/AAAA".
 pub fn date_now() -> String {
-    let now = Zoned::now();
+    let now = ZonedDateTime::now();
     format!("{:02}/{:02}/{:04}", now.day(), now.month(), now.year())
 }
 
 /// Returns the formatted time string "HH:MM".
 pub fn time_now() -> String {
-    let now = Zoned::now();
+    let now = ZonedDateTime::now();
     format!("{:02}:{:02}", now.hour(), now.minute())
 }
 
 /// Returns the weekday name in Portuguese.
 pub fn weekday_now() -> &'static str {
-    match Zoned::now().weekday() {
+    match ZonedDateTime::now().weekday() {
         jiff::civil::Weekday::Monday => "segunda-feira",
         jiff::civil::Weekday::Tuesday => "terça-feira",
         jiff::civil::Weekday::Wednesday => "quarta-feira",

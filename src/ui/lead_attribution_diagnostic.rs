@@ -5,7 +5,9 @@
 //! captured ad attribution metadata (ad_id, ctwa_clid, source_type, timestamps)
 //! to verify whether WhatsApp delivered the Click-to-WhatsApp fields.
 
-use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, vec2};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, vec2,
+};
 
 use super::crm_sidecar::format_currency;
 use crate::app::App;
@@ -14,8 +16,8 @@ use crate::theme::{self, Icon, Palette};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let search_id = egui::Id::new("lead_diagnostic_search");
-    let filter_id = egui::Id::new("lead_diagnostic_filter");
+    let search_id = egui::Id::unique("lead_diagnostic_search");
+    let filter_id = egui::Id::unique("lead_diagnostic_filter");
 
     let mut search_str: String = ui.data_mut(|d| d.get_temp(search_id)).unwrap_or_default();
     let mut filter_mode: usize = ui.data_mut(|d| d.get_temp(filter_id)).unwrap_or(0); // 0: Todos, 1: Com ctwa_clid, 2: Sem ctwa_clid, 3: CAPI Enviado
@@ -224,8 +226,17 @@ fn render_diagnostic_row(
                 // Top row: contact name, first contact date, and CAPI badge
                 ui.horizontal(|ui| {
                     theme::icon(ui, Icon::User, 14.0, palette.accent);
-                    ui.label(RichText::new(chat_title).size(13.5).strong().color(palette.text));
-                    ui.label(RichText::new(format!("({})", orig.chat_id)).size(11.0).color(palette.dim));
+                    ui.label(
+                        RichText::new(chat_title)
+                            .size(13.5)
+                            .strong()
+                            .color(palette.text),
+                    );
+                    ui.label(
+                        RichText::new(format!("({})", orig.chat_id))
+                            .size(11.0)
+                            .color(palette.dim),
+                    );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(date_str).size(11.0).color(palette.dim));
@@ -238,7 +249,11 @@ fn render_diagnostic_row(
                                     .corner_radius(CornerRadius::same(4))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("✓ Meta CAPI Enviado").size(10.5).color(palette.accent));
+                                        ui.label(
+                                            RichText::new("✓ Meta CAPI Enviado")
+                                                .size(10.5)
+                                                .color(palette.accent),
+                                        );
                                     });
                             }
                             "pending_confirmation" => {
@@ -247,7 +262,11 @@ fn render_diagnostic_row(
                                     .corner_radius(CornerRadius::same(4))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("⏳ Aguardando Confirmação").size(10.5).color(palette.warning));
+                                        ui.label(
+                                            RichText::new("⏳ Aguardando Confirmação")
+                                                .size(10.5)
+                                                .color(palette.warning),
+                                        );
                                     });
                             }
                             "pending_no_click" => {
@@ -256,7 +275,11 @@ fn render_diagnostic_row(
                                     .corner_radius(CornerRadius::same(4))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("Pendente (Sem clique rastreado)").size(10.5).color(palette.dim));
+                                        ui.label(
+                                            RichText::new("Pendente (Sem clique rastreado)")
+                                                .size(10.5)
+                                                .color(palette.dim),
+                                        );
                                     });
                             }
                             "error" => {
@@ -265,7 +288,11 @@ fn render_diagnostic_row(
                                     .corner_radius(CornerRadius::same(4))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("✕ Falha CAPI").size(10.5).color(palette.danger));
+                                        ui.label(
+                                            RichText::new("✕ Falha CAPI")
+                                                .size(10.5)
+                                                .color(palette.danger),
+                                        );
                                     });
                             }
                             _ => {}
@@ -286,7 +313,11 @@ fn render_diagnostic_row(
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(Margin::symmetric(6, 2))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(format!("Campanha: {}", camp_label)).size(11.0).color(palette.secondary));
+                            ui.label(
+                                RichText::new(format!("Campanha: {}", camp_label))
+                                    .size(11.0)
+                                    .color(palette.secondary),
+                            );
                         });
 
                     // Ad ID
@@ -296,7 +327,11 @@ fn render_diagnostic_row(
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(6, 2))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(format!("ad_id: {}", ad_id)).size(11.0).color(palette.accent));
+                                ui.label(
+                                    RichText::new(format!("ad_id: {}", ad_id))
+                                        .size(11.0)
+                                        .color(palette.accent),
+                                );
                             });
                     }
 
@@ -307,7 +342,11 @@ fn render_diagnostic_row(
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(6, 2))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(format!("Criativo: {}", orig.title)).size(11.0).color(palette.text));
+                                ui.label(
+                                    RichText::new(format!("Criativo: {}", orig.title))
+                                        .size(11.0)
+                                        .color(palette.text),
+                                );
                             });
                     }
 
@@ -323,7 +362,12 @@ fn render_diagnostic_row(
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(6, 2))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(format!("ctwa_clid: {}", short_clid)).size(11.0).strong().color(palette.accent));
+                                ui.label(
+                                    RichText::new(format!("ctwa_clid: {}", short_clid))
+                                        .size(11.0)
+                                        .strong()
+                                        .color(palette.accent),
+                                );
                             });
                     } else {
                         Frame::new()
@@ -331,7 +375,11 @@ fn render_diagnostic_row(
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(6, 2))
                             .show(ui, |ui| {
-                                ui.label(RichText::new("ctwa_clid: Ausente").size(11.0).color(palette.dim));
+                                ui.label(
+                                    RichText::new("ctwa_clid: Ausente")
+                                        .size(11.0)
+                                        .color(palette.dim),
+                                );
                             });
                     }
 
@@ -358,7 +406,12 @@ fn render_diagnostic_row(
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(Margin::symmetric(6, 2))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new(format_currency(d.value_cents)).size(11.0).strong().color(palette.accent));
+                                    ui.label(
+                                        RichText::new(format_currency(d.value_cents))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(palette.accent),
+                                    );
                                 });
                         }
                     }

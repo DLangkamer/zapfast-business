@@ -137,8 +137,9 @@ pub async fn handle_ws_stream(
                                 manager.send_command(&instance_id, Command::SendText {
                                     chat,
                                     text,
-                                    quoting,
+                                    quoting: quoting.map(Into::into),
                                     mentions: Vec::new(),
+                                    preview: None,
                                 });
                             }
                         }

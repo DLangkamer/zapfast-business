@@ -1,7 +1,7 @@
 # ZapFast Business for Windows
 
 Independent fork of [Carmine Paolino's ZapFast](https://github.com/crmne/zapfast).
-Base: upstream 0.19.0.
+Base: upstream 0.22.2.
 Branch: `business/windows-isolation`. Keep `main` as an upstream reference.
 
 This variant also exposes WhatsApp Business labels and quick replies already
@@ -63,7 +63,7 @@ cargo test --locked --all-targets --all-features
 $env:RUSTDOCFLAGS = '-D warnings'
 cargo doc --locked --all-features --no-deps
 cargo build --locked --release
-iscc /DVersion=0.19.5 /DNumericVersion=0.19.5 /DArch=x86_64 /DBinary="$PWD\target\release\zapfast-business.exe" /DOutputDir="$PWD\dist" packaging\windows\zapfast.iss
+iscc /DVersion=0.27.0 /DNumericVersion=0.27.0 /DArch=x86_64 /DBinary="$PWD\target\release\zapfast-business.exe" /DOutputDir="$PWD\dist" packaging\windows\zapfast.iss
 ```
 
 Do not run the original multi-platform release workflow to publish this fork.

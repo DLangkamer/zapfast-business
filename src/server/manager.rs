@@ -98,7 +98,11 @@ impl InstanceManager {
         };
         let _ = dirs.ensure();
 
-        let mut backend = Backend::spawn(dirs, Waker::default());
+        let mut backend = Backend::spawn(
+            dirs,
+            crate::i18n::Locale::PortugueseBrazil,
+            Waker::default(),
+        );
         if let Some(startup) = backend.take_startup() {
             let _ = startup.send(());
         }
@@ -258,7 +262,7 @@ impl InstanceManager {
                     }),
                 });
             }
-            Event::Incoming { chat, message } => {
+            Event::Incoming { chat, message, .. } => {
                 let _ = bcast.send(BroadcastMessage {
                     instance_id: inst_id.to_string(),
                     event_type: "incoming_message".to_string(),

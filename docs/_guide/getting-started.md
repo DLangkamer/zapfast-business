@@ -33,40 +33,73 @@ binary it just installed, so the entry works even when `~/.local/bin` is not on
 the session's `PATH`. `install-user.sh` is Linux-only; on macOS and Windows a
 source build has no launcher integration.
 
-On Linux, the build needs egui's development libraries, ALSA, and CMake.
-libopus and the H.264 decoder build from source. On Arch Linux:
+The build needs a C/C++ toolchain, CMake, and Perl (for the bundled
+OpenSSL); `rust-toolchain.toml` pins the Rust version. On Linux it also needs
+egui's development libraries, ALSA, and PipeWire with clang (the PipeWire
+output's bindings are generated at build time). libopus and the H.264 decoder
+build from source. On Arch Linux:
 
 ```sh
-sudo pacman -S --needed alsa-lib libxkbcommon wayland cmake
+sudo pacman -S --needed alsa-lib pipewire clang libxkbcommon wayland cmake perl
 ```
 
-On Debian or Ubuntu:
+On Debian 13, Ubuntu 24.04 or newer:
 
 ```sh
-sudo apt install build-essential cmake libasound2-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+sudo apt install build-essential cmake perl clang libclang-dev libasound2-dev libpipewire-0.3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 ```
+
+With Nix, `nix develop` provides the toolchain and every native dependency,
+and `nix run .#zapfast` builds and runs it.
 
 The packaged desktop entry is `packaging/applications/zapfast.desktop`;
 `packaging/install-user.sh` derives the user copy above from it.
 
 ## Link with your phone
 
+On first launch, ZapFast follows your system appearance. Choose another theme
+in **Settings > Appearance**; ZapFast remembers your choice.
+
 ZapFast links as a companion device, like WhatsApp Web. Start it and either:
 
 - scan the QR code with your phone (WhatsApp, **Settings**, **Linked
-  devices**, **Link a device**), or
+  devices**, **Link a device**). The phone's camera app also reads the code
+  and opens **Linked devices** in WhatsApp, or
 - click **Link with phone number** and enter the eight-character code on your
   phone.
 
 The link survives restarts. Your phone does not need to stay on the same
 network or be online to read messages already stored in ZapFast.
 
+Several numbers can stay linked in one window. Click your own picture at the
+bottom of the rail beside the chat list to switch between them or to add
+another (**Settings >
+Account > Add account** works too); a dot on it means another number has
+unread chats. `Ctrl+Shift+A` (Command+Shift+A on macOS) switches to the next
+number. Each number keeps its own keys, archive, media, and
+notification, receipt, download, and wallpaper settings. To silence a number
+without unlinking it, click the bell beside it in the switcher: it stays
+connected and its chats stay readable, but it sends no desktop notifications
+until you click the bell again. A muted number shows a crossed-out bell there,
+and its unread chats count toward neither the dot nor the app icon's badge.
+
+With two or more numbers linked, the inbox button in the rail lists the
+unread chats of every number in one place, newest first, with the number's own
+picture on each chat's avatar. Clicking a chat switches to its number and
+opens it there; a chat you opened from the list stays in it, read, until you
+leave the list. `Ctrl+1` to `Ctrl+9` and
+`Alt+Up`/`Alt+Down` move through its rows the same way. **Back**, Escape, or
+any other rail button but Settings leaves the list.
+
 ## Message history
 
 After linking, the phone sends recent history. The chat list appears within
 seconds, and messages can take a few minutes to finish loading. ZapFast stores
 new messages in its own archive. When you scroll past the stored history,
-ZapFast asks your phone for older messages. The phone must be online.
+ZapFast asks your phone for older messages. The phone must be online. If it
+does not answer, ZapFast says so, and takes the warning back once it does. When an
+older page arrives, the message you are reading stays where it is, so you can
+keep scrolling up from the same spot.
 
 ## Try it in your own chat
 
